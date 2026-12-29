@@ -2,7 +2,7 @@
 
 ## Implementation plan for a multiplayer browser FPS
 
-> Design proposal. The current repository preserves all campus content. It has a working local launcher and two single-player modes. See the [permissions checklist](PERMISSIONS.md) for artwork clearance.
+> Original proposal. The [current release](../README.md) supports full-campus 1v1 rooms with invites, respawns and rematches alongside both solo modes. Features beyond the current release remain proposals.
 
 Based on [Thapathali Campus Passport](https://github.com/baduneev/thapathali-campus-passport) at `70779fb`. This is a proposed design. The scope, gameplay values and estimates below are starting points for playtesting.
 

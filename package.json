@@ -1,16 +1,27 @@
 {
   "name": "campus-arena",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Independent game prototype using the Thapathali Campus Passport model and walking engine",
-  "engines": {"node": ">=22"},
+  "description": "Campus Arena multiplayer pulse-tag duels, free roam and Campus Passport",
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "build": "node tools/python.js build.py",
     "build:arena": "node tools/python.js build.py arena",
     "start": "node tools/serve-arena.js",
     "start:passport": "node tools/serve.js",
-    "test": "node tools/python.js tools/check_files.py && node --test tests/serve-arena.test.js tests/arena.test.js && node tests/walker.test.js",
+    "test": "node tools/python.js tools/check_files.py && node --test tests/serve-arena.test.js tests/arena.test.js && npm run test:duel && node tests/walker.test.js",
     "test:walk": "node tests/walk.test.js",
-    "test:game": "node tests/game.test.js local"
+    "test:game": "node tests/game.test.js local",
+    "lan": "node tools/serve-arena.js --lan",
+    "test:duel": "node --test tests/duel.test.js tests/multiplayer.test.js tests/cloud-worker.test.js",
+    "build:site": "node tools/build-site.js"
+  },
+  "dependencies": {
+    "ws": "^8.23.4"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }

@@ -21,16 +21,16 @@ body {
   background: radial-gradient(ellipse at 72% 42%, #15403d, transparent 61%);
 }
 header, footer { display: flex; align-items: center; position: relative; z-index: 1 }
-header { padding: 3.5vh 0; justify-content: space-between; border-bottom: 1px solid var(--line) }
-.mode, .location, footer span {
+header { padding: 2.2vh 0; justify-content: space-between; border-bottom: 1px solid var(--line) }
+.mode, .location {
   text-transform: uppercase;
   font: bold 13px var(--mono);
   letter-spacing: .13em;
 }
 .mode { color: #d4ede4; display: flex; align-items: center; gap: 12px }
 .mode::before { content: ""; width: 7px; height: 7px; background: var(--lime); box-shadow: 0 0 11px #c6fa5677 }
-main { position: relative; display: grid; align-items: center; padding: 6vh 0; isolation: isolate; grid-template-columns: minmax(0,1fr) }
-.sky { position: absolute; right: -3%; width: min(65%, 118vh); display: grid; place-items: center; z-index: -1 }
+main { position: relative; display: grid; align-items: center; padding: 3vh 0; isolation: isolate; grid-template-columns: minmax(0,1fr) }
+.sky { position: absolute; right: -3%; width: min(64%, 118vh); display: grid; place-items: center; z-index: -1 }
 .mesh {
   position: absolute;
   inset: -6% 0 -9%;
@@ -43,9 +43,9 @@ main { position: relative; display: grid; align-items: center; padding: 6vh 0; i
 .location::before { content: ""; width: 30px; height: 3px; background: var(--lime) }
 .location span { color: #67918d }
 h1 {
-  margin: 0 0 .39em -.027em;
+  margin: 0 0 .32em -.027em;
   width: max-content;
-  font: 1000 clamp(80px,10.5vw,218px)/.84 "Arial Black", Arial, sans-serif;
+  font: 1000 clamp(74px,min(10vw,16vh),200px)/.84 "Arial Black", Arial, sans-serif;
   text-transform: uppercase;
   letter-spacing: -.016em;
   -webkit-text-stroke: .017em;
@@ -53,37 +53,11 @@ h1 {
   transform-origin: left bottom;
 }
 strong { color: var(--lime); font-weight: inherit }
-nav { display: flex; gap: 10px; flex-direction: column; width: clamp(265px,22vw,360px) }
 a { text-decoration: none; color: inherit }
-nav a {
-  padding: 0 22px;
-  height: clamp(52px,7vh,68px);
-  border: 1px solid #aecdc753;
-  background: #0b2326;
-  display: flex;
-  align-items: center;
-  gap: 15px;
-  font-size: clamp(17px,1.3vw,22px);
-  font-weight: bold;
-}
-nav svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.7 }
-nav a::after {
-  flex-shrink: 0;
-  content: "";
-  margin-left: auto;
-  width: 8px;
-  height: 8px;
-  border: solid currentColor;
-  border-width: 2px 2px 0 0;
-  transform: rotate(45deg);
-}
-nav .play { background: var(--lime); color: #10211c; border-color: transparent }
-nav a:hover { background: #1f4442 }
-nav .play:hover { background: #dcff92 }
 :focus-visible { outline: 3px solid white; outline-offset: 4px }
-footer { gap: clamp(20px,3.6vw,64px); padding: 3.8vh 0; border-top: 1px solid var(--line); color: var(--muted); font-size: 15px }
-footer span { margin-left: auto; font-size: 12px }
-footer b { color: white }
+footer { gap: clamp(20px,3.6vw,64px); padding: 2.2vh 0; border-top: 1px solid var(--line); color: var(--muted); font-size: 15px }
+footer .graphics { margin-left: auto; font-size: 12px }
+
 summary { cursor: pointer; list-style: none }
 summary::-webkit-details-marker { display: none }
 summary::before { content: '+'; font: bold 18px var(--mono); margin-right: 10px; color: var(--lime) }
@@ -107,16 +81,16 @@ kbd { display: inline-block; width: 6em; font: bold 15px var(--mono); color: var
   header { padding: 20px 0 }
   header img { width: 40px }
   main { padding: 16px 0; text-align: center; align-content: center; overflow: clip }
-  section { display: contents }
+  #home { display: contents }
   .location { order: 1; justify-content: center; margin-bottom: 12px; font-size: 11px }
   .location::before { display: none }
   h1 { order: 2; margin: 0; justify-self: center; transform-origin: center; transform: skew(-10deg) scaleX(.76); font-size: 12.5vw; white-space: nowrap }
   h1 br { display: none }
   h1 strong { margin-left: .2em }
   .sky { order: 3; position: relative; right: auto; margin: clamp(14px,4.8vh,55px) auto; width: min(88vw,62vh) }
-  nav { order: 4; width: min(100%,370px); margin: 0 auto }
+
   footer { font-size: 14px; padding: 24px 0; justify-content: space-between }
-  footer span { display: none }
+
 }
 @media (max-height: 550px) and (orientation: landscape) {
   body { padding: 0 4% }
@@ -127,12 +101,10 @@ kbd { display: inline-block; width: 6em; font: bold 15px var(--mono); color: var
   .location { margin-bottom: 10px; font-size: 10px; gap: 8px }
   h1 { font-size: min(10vw,17vh); margin-bottom: .32em }
   nav { width: 214px; gap: 6px }
-  nav a { height: 44px; padding: 0 12px; font-size: 15px; gap: 8px }
   footer { font-size: 14px }
 }
 
 @media (max-width: 800px) and (orientation: portrait) and (max-height: 680px) {
   header, footer { padding: 12px 0 }
   .sky { margin: 13px auto; width: min(86vw, 55vh) }
-  nav a { height: 49px; font-size: 16px }
 }

@@ -1,0 +1,128 @@
+[hidden] { display: none !important }
+:root { --orange: #ff9f68; --glass: #06191dee }
+button, input, select { font: inherit; color: inherit; border: 0; background: none; border-radius: 0 }
+button, select { cursor: pointer }
+button, .field { min-height: clamp(48px,6.5vh,62px); padding: 0 20px; border: 1px solid #aecdc753; background: #0b2326; display: flex; align-items: center; gap: 14px; font-size: 17px; font-weight: 700 }
+button:hover { background: #184142 }
+button:disabled { opacity: .63; cursor: default }
+button.primary { color: #10211c; background: var(--lime); border-color: transparent }
+button.primary:hover:not(:disabled) { background: #dcff92 }
+button.quiet { border: 0; background: transparent; min-height: 44px; font-size: 15px; color: var(--muted); justify-content: center }
+button.quiet:hover { color: var(--lime) }
+.actions { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); width: clamp(275px,26vw,360px) }
+.actions svg { width: 21px; height: 21px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round }
+.field { min-height: 46px; background: #03121588; font-weight: normal; color: var(--muted) }
+.field:focus-within { border-color: var(--lime) }
+input { color: white; outline: none; min-width: 0; flex: 1; font-size: 16px }
+input::placeholder { color: var(--muted) }
+nav { margin-top: 22px; display: flex; align-items: center; gap: 16px; color: var(--muted); font-size: 15px; width: max-content }
+nav a:hover { color: white; text-decoration: underline }
+nav i { width: 1px; height: 14px; background: var(--line) }
+footer .graphics { font-size: 14px }
+select { font-weight: bold; background: #0b2326; color: white; padding: 9px 4px; margin-left: 6px }
+#lobby { max-width: 400px; width: 38%; min-width: 320px }
+#lobby .actions { width: 100%; gap: 14px }
+h2 { text-transform: uppercase; font: italic 900 clamp(36px,4.2vw,72px)/1 Arial,sans-serif; letter-spacing: -.05em; margin: 0 0 24px; color: var(--lime) }
+.invite, .seats>div { display: flex; align-items: center; justify-content: space-between; gap: 8px }
+.invite { padding: 14px 16px; background: #0e2c2e; border: 1px solid var(--line); text-align: left }
+.invite small, .seats b, #game small { display: block; color: var(--muted); font: bold 12px var(--mono); letter-spacing: .07em; text-transform: uppercase }
+#code { display: block; font: bold clamp(20px,2vw,26px) var(--mono); letter-spacing: .07em; padding-top: 4px }
+#copy { padding: 0; gap: 7px; color: var(--lime) }
+#shareLink { padding: 10px; background: #103238; border: 1px solid var(--lime) }
+.seats>div { min-height: 50px; border-bottom: 1px solid var(--line); font-weight: bold }
+.seats span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+.seats b { flex: none }
+.seats span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 12px; background: var(--lime); transform: skew(-14deg) }
+#rival::before { background: var(--orange) }
+.seats b[data-ready="true"] { color: var(--lime) }
+.hint { margin: 0; line-height: 1.5; font-size: 15px; color: var(--muted); text-wrap: pretty }
+#scope { font-size: 14px }
+#error { color: var(--orange) }
+#ready, #resume, #exit { justify-content: center }
+#game { position: fixed; inset: 0; z-index: 5; background: #07181b; touch-action: none; user-select: none; -webkit-user-select: none; cursor: crosshair; color: white; overflow: hidden }
+body.playing { overflow: hidden; overscroll-behavior: none }
+#game * { touch-action: none; -webkit-touch-callout: none }
+#game>div { pointer-events: none }
+#scene, #scene canvas, #wash, .panel { position: absolute; inset: 0; width: 100%; height: 100% }
+#wash { box-shadow: inset 0 0 15vmin 5vmin #ee3519a8; opacity: 0 }
+#duelScore { position: absolute; top: max(16px,env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); display: flex; align-items: center; background: var(--glass); font-size: 14px }
+#duelScore>div { display: flex; align-items: center; gap: 15px; padding: 8px 16px; width: clamp(110px,17vw,200px); justify-content: space-between }
+#duelScore>div:nth-child(2) { background: #031113; width: auto; flex-direction: column; gap: 2px }
+#duelScore span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: bold }
+#duelScore b, #shield b, #ammo b { font: 900 27px var(--mono) }
+#scoreA, #hp { color: var(--lime) }
+#scoreB { color: var(--orange) }
+#game small { white-space: nowrap; font-size: 11px }
+#cross { position: absolute; left: 50%; top: 50%; color: white; filter: drop-shadow(0 1px 1px #001516) }
+#cross::before, #cross::after, #hit::before, #hit::after { content: ""; position: absolute; width: 2px; height: 6px; background: currentColor; left: -1px; top: -11px; box-shadow: 0 16px currentColor }
+#cross::after, #hit::after { transform-origin: center 11px; transform: rotate(90deg) }
+#hit { transform: rotate(45deg) scale(1.7); color: var(--lime); opacity: 0 }
+#banner, #hint { position: absolute; left: 50%; transform: translateX(-50%); text-align: center; text-shadow: 0 2px 6px #000b }
+#banner { font-size: clamp(26px,5vw,65px); font-weight: 900; font-style: italic; text-transform: uppercase; bottom: 57%; width: 90% }
+#hint { bottom: 18%; background: var(--glass); padding: 8px 12px; font-weight: bold; font-size: 14px; max-width: 55% }
+#hint:empty { display: none }
+#ammo, #shield { position: absolute; bottom: max(22px,env(safe-area-inset-bottom)); background: var(--glass); padding: 11px 16px; border: 1px solid var(--line); display: block }
+#shield { left: max(22px,env(safe-area-inset-left)) }
+#ammo { right: max(22px,env(safe-area-inset-right)); text-align: right; min-width: 98px }
+#ammo span { color: var(--muted); font: bold 14px var(--mono) }
+progress { display: inline-block; margin: 0 0 4px 12px; height: 10px; width: 100px; accent-color: var(--lime); background: #2c4d4d; border: none }
+progress::-webkit-progress-bar { background: #2c4d4d }
+progress::-webkit-progress-value { background: var(--lime) }
+#menu { position: absolute; right: max(15px,env(safe-area-inset-right)); top: max(16px,env(safe-area-inset-top)); background: var(--glass); width: 44px; min-height: 44px; padding: 0; justify-content: center }
+#game .panel { background: #031114b8; display: grid; align-content: center; justify-items: center; cursor: auto; pointer-events: auto }
+.panel .actions { background: var(--glass); padding: clamp(16px,4vw,32px); width: min(400px,92vw); text-align: center; border: 1px solid var(--line) }
+.panel h2 { margin-bottom: 4px; font-size: 36px }
+.panel .hint { margin-bottom: 12px }
+#pad, #fire { display: none }
+@media (max-width: 900px) {
+  #lobby { min-width: min(335px,100%) }
+  body.inRoom .sky { width: 58% }
+}
+@media (max-width: 800px) and (orientation: portrait) {
+  .actions { order: 4; width: min(355px, 100%); margin: auto }
+  nav { order: 5; justify-self: center }
+  .sky { margin: 2vh auto; width: min(82vw,50vh) }
+  body.inRoom .sky { display: none }
+  #lobby { width: 100%; margin: auto }
+  footer { gap: 10px; font-size: 13px; padding: 12px 0 }
+  footer .graphics { font-size: 0 }
+  select { font-size: 14px; margin: 0 }
+  .keys { text-align: left }
+  header { padding: 12px 0 }
+}
+@media (orientation: landscape) and (max-height: 550px) {
+  h1 { font-size: 13vh }
+  nav { margin-top: 10px; font-size: 13px }
+  #entry { gap: 6px; width: 240px }
+  #entry button, .field { font-size: 15px; min-height: 40px }
+  .graphics select { padding: 4px }
+  .sky { width: min(60%,116vh) }
+  body.inRoom header, body.inRoom footer, body.inRoom .sky, #lobby .location { display: none }
+  body.inRoom { grid-template-rows: 1fr }
+  #lobby { width: 100%; max-width: 650px; margin: auto }
+  #lobby .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 16px }
+  #lobby h2 { margin-bottom: 8px; font-size: 28px; text-align: center }
+  #lobby .invite, .seats { width: 46% }
+  #lobby .invite { padding: 9px }
+  #lobby #copy { font-size: 13px }
+  .hint { font-size: 14px }
+  #ready { width: 46%; min-height: 44px }
+  .seats>div { min-height: 37px }
+  .panel h2 { font-size: 25px }
+  .panel .actions { padding: 14px }
+}
+@media (max-width: 660px) {
+  #duelScore>div { width: 52px; justify-content: center; padding: 4px 8px }
+  #duelScore span { display: none }
+  #duelScore b { font-size: 20px }
+}
+@media (pointer:coarse), (max-width: 660px) {
+  #fire, #game #pad { position: absolute; display: grid; place-items: center; border: 2px solid #fff9; border-radius: 50%; background: #07181b70; pointer-events: auto }
+  #pad { bottom: max(84px,18vh); left: max(5%,env(safe-area-inset-left)); width: clamp(90px,22vmin,132px); aspect-ratio: 1 }
+  #pad i { width: 42%; aspect-ratio: 1; background: #edfff7bf; border-radius: 50% }
+  #game #fire { bottom: max(85px,20vh); right: max(6%,env(safe-area-inset-right)); width: clamp(72px,18vmin,104px); padding: 0; aspect-ratio: 1; background: #163430ab; text-transform: uppercase; font: bold 16px var(--mono) }
+  #game #ammo, #shield { bottom: max(10px,env(safe-area-inset-bottom)); padding: 6px 12px }
+  #game #ammo b, #shield b { font-size: 20px }
+  #bar { width: 54px }
+  #hint { font-size: 12px; bottom: 23%; max-width: 43% }
+}

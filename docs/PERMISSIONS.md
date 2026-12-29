@@ -1,6 +1,6 @@
 # Campus Arena permissions checklist
 
-Campus Arena is planned as an independent multiplayer first-person shooter. The upstream [MIT licence](../LICENSE) allows modification, redistribution and commercial use of the contributors’ own code, documentation and model. No separate approval from those contributors is needed for those uses. Include the full licence and copyright notice in source and distributed builds, and keep the [upstream exclusions](../NOTICE.md) visible.
+Campus Arena is an independent 1v1 pulse-tag game. The project owner confirmed the permissions needed to publish the full map for link access. That confirmation applies to this browser release. Keep supporting records private and review the scope for any other uses. The upstream [MIT licence](../LICENSE) allows modification, redistribution and commercial use of the contributors’ own code, documentation and model. No separate approval from those contributors is needed for those uses. Include the full licence and copyright notice in source and distributed builds, and keep the [upstream exclusions](../NOTICE.md) visible.
 
 ## Before sharing a build
 

@@ -64,8 +64,30 @@ function createServer(project = path.resolve(__dirname, '..')) {
   });
 }
 
-if (require.main === module) {
-  const options = listenOptions(process.argv.slice(2), process.env);
-  createServer().listen(options, () => console.log(`Serving Campus Arena on ${options.host} port ${options.port}`));
+function start(options, {origin = process.env.PUBLIC_ORIGIN || ''} = {}) {
+  const {attachMultiplayer, lanHosts} = require('../server/multiplayer');
+  const base = path.resolve(__dirname, '..', 'dist/arena');
+  if (!fs.existsSync(path.join(base, 'world.json'))) {
+    throw Error('Missing multiplayer build. Run npm run build before starting the server.');
+  }
+  const world = JSON.parse(fs.readFileSync(path.join(base, 'world.json'), 'utf8'));
+  const server = createServer();
+  const lan = options.host === '0.0.0.0';
+  attachMultiplayer(server, world, {origin, lan});
+  server.listen(options, () => {
+    console.log('Campus Arena listening on ' + options.host + ' port ' + options.port);
+    if (origin) console.log('Invite origin ' + new URL(origin).origin);
+    else if (lan) for (const host of lanHosts()) console.log('LAN http://' + host + ':' + options.port + '/');
+    else console.log('Local play only. Run npm run lan for invites on your local network.');
+  });
+  return server;
 }
-module.exports = {createServer, listenOptions};
+
+if (require.main === module) {
+  const args = process.argv.slice(2);
+  const lan = args[0] === '--lan';
+  const options = listenOptions(lan ? args.slice(1) : args, process.env);
+  if (lan) options.host = '0.0.0.0';
+  start(options);
+}
+module.exports = {createServer, listenOptions, start};

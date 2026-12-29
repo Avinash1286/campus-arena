@@ -5,34 +5,77 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#07181b">
   <meta name="robots" content="noindex,nofollow">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
-  <title>Campus Arena</title>
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; style-src 'self'; img-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Campus Arena · 1v1</title>
   <link rel="icon" href="favicon.svg">
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="duel.css">
+  <script defer src="core.js"></script>
+  <script defer src="movement.js"></script>
+  <script defer src="renderer.js"></script>
+  <script defer src="map-view.js"></script>
+  <script defer src="play.js"></script>
+  <script defer src="rooms.js"></script>
 </head>
 <body>
   <header>
     <img src="favicon.svg" width="50" height="42" alt="">
-    <span class="mode">Single player</span>
+    <span class="mode">1v1 &nbsp; / &nbsp; Pulse tag</span>
   </header>
   <main>
     <div class="sky" aria-hidden="true">
       <div class="mesh"></div>
       <img class="model" src="overview.webp" alt="">
     </div>
-    <section>
+    <section id="home">
       <p class="location">Thapathali <span>/</span> Kathmandu</p>
       <h1>Campus<br><strong>Arena</strong></h1>
-      <nav aria-label="Game modes">
-        <a class="play" href="/walk/?at=1">
-          <svg viewBox="0 0 24 24"><path d="M6 3v18l15-9Z" fill="currentColor" stroke="none"/></svg>
-          Free roam
-        </a>
-        <a href="/passport/">
-          <svg viewBox="0 0 24 24"><rect x="4" y="2" width="16" height="20" rx="2"/><circle cx="12" cy="10" r="4"/><path d="M8 17h8M8 10h8m-4-4q-3 4 0 8 3-4 0-8"/></svg>
-          Campus Passport
-        </a>
+      <form id="entry" class="actions">
+        <label class="field">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 6 0 0 1 16 0v2"/></svg>
+          <input id="nick" aria-label="Nickname" maxlength="18" autocomplete="nickname" placeholder="Nickname (optional)">
+        </label>
+        <label class="field" id="codeField" hidden>
+          <svg viewBox="0 0 24 24"><path d="M10 3 6 21M18 3l-4 18M3 9h18M3 15h18"/></svg>
+          <input id="joinCode" aria-label="Room code" placeholder="Room code" autocomplete="off" spellcheck="false" autocapitalize="characters">
+        </label>
+        <button type="submit" class="primary" id="enter">
+          <svg viewBox="0 0 24 24"><path d="M12 3v18M3 12h18"/></svg>
+          <span id="enterLabel">Create room</span>
+        </button>
+        <button type="button" id="changeMode">
+          <svg viewBox="0 0 24 24"><path d="M3 8 12 3l9 5v9l-9 5-9-5ZM3 8l9 5 9-5M12 13v9"/></svg>
+          <span id="modeLabel">Join room</span>
+        </button>
+        <p role="alert" class="hint" id="error" hidden></p>
+      </form>
+      <nav aria-label="Single player">
+        <a href="/walk/?at=1">Free roam</a><i></i>
+        <a href="/passport/">Campus Passport</a>
       </nav>
+    </section>
+    <section id="lobby" hidden>
+      <p class="location" id="roomMode">1v1 <span>/</span> Pulse tag</p>
+      <h2 id="lobbyTitle">Duel room</h2>
+      <div class="actions">
+        <div class="invite">
+          <div><small>Room code</small><b id="code"></b></div>
+          <button id="copy" class="quiet">
+            <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7 0l3-3a5 5 0 0 0-7-7l-2 2m3 6a5 5 0 0 0-7 0l-3 3a5 5 0 0 0 7 7l2-2"/></svg>
+            <span id="copyLabel">Copy link</span>
+          </button>
+        </div>
+        <input id="shareLink" aria-label="Invite link" readonly hidden>
+        <p class="hint" id="scope" hidden></p>
+        <div class="seats">
+          <div><span id="me"></span><b id="myStatus"></b></div>
+          <div><span id="rival"></span><b id="theirStatus"></b></div>
+        </div>
+        <p id="status" class="hint" role="status"></p>
+        <button id="ready" class="primary" disabled>Loading map…</button>
+        <button class="quiet" id="leave">Leave room</button>
+      </div>
     </section>
   </main>
   <footer>
@@ -40,14 +83,45 @@
       <summary>Controls</summary>
       <div class="keys">
         <p><kbd>W A S D</kbd> Walk</p>
-        <p><kbd>Drag</kbd> Look around</p>
+        <p><kbd>Mouse</kbd> Aim</p>
+        <p><kbd>Click</kbd> Fire a pulse</p>
+        <p><kbd>R</kbd> Reload</p>
         <p><kbd>Shift</kbd> Run</p>
-        <p><kbd>M</kbd> Map and places</p>
-        <small>On touchscreens, move with the left pad and drag to look. Push to the edge to run.</small>
+        <p><kbd>Esc</kbd> Release cursor</p>
+        <small>On touchscreens, move with the left pad, drag to aim and hold Fire to shoot. In solo modes, drag to look and press M for places.</small>
       </div>
     </details>
     <a href="THIRD_PARTY_NOTICES.txt">Credits &amp; licenses</a>
-    <span>Local build <b>0.1</b></span>
+    <label class="graphics">Graphics
+      <select id="quality" aria-label="Graphics">
+        <option value="auto">Auto</option><option value="full">3D</option><option value="lite">Lite</option>
+      </select>
+    </label>
   </footer>
+  <div id="game" hidden>
+    <div id="scene"></div>
+    <div id="wash"></div>
+    <div id="duelScore">
+      <div><span id="playerName"></span><b id="scoreA">0</b></div>
+      <div><b id="time">3:00</b><small>First to 5</small></div>
+      <div><b id="scoreB">0</b><span id="enemyName"></span></div>
+    </div>
+    <div id="cross"><div id="hit"></div></div>
+    <div id="banner" role="status"></div>
+    <div id="hint"></div>
+    <div id="shield"><small>Shield</small><b id="hp">100</b><progress id="bar" max="100" value="100"></progress></div>
+    <button id="ammo" aria-label="Reload"><small id="charge">Pulse</small><b id="mag">20</b><span> / 20</span></button>
+    <div id="pad"><i></i></div>
+    <button id="fire">Fire</button>
+    <button id="menu" aria-label="Duel menu">☰</button>
+    <div class="panel" id="overlay" hidden>
+      <div class="actions">
+        <h2 id="headline"></h2>
+        <p class="hint" id="detail"></p>
+        <button class="primary" id="resume">Resume</button>
+        <button id="exit">Leave room</button>
+      </div>
+    </div>
+  </div>
 </body>
 </html>

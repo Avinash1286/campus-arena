@@ -1,7 +1,7 @@
 """Build Campus Arena, the campus model, the offline walk and Passport.
 
-    python build.py          everything, including both game modes
-    python build.py arena    only the local launcher, after the first complete build
+    python build.py          everything, including duels and both solo modes
+    python build.py arena    rebuild duels and the launcher from an existing campus
     python build.py game     only the game page, after a change in src/game or src/walk
     python build.py glb      also write the model as build/model/campus.glb
 """
