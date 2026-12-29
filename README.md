@@ -1,72 +1,46 @@
-# Thapathali Campus Passport
+# Campus Arena
 
-[![Checks](https://github.com/baduneev/thapathali-campus-passport/actions/workflows/checks.yml/badge.svg)](https://github.com/baduneev/thapathali-campus-passport/actions/workflows/checks.yml)
-[![Licence: MIT](https://img.shields.io/badge/licence-MIT-1c514b.svg)](LICENSE)
+An independent game project built on the full [Thapathali Campus Passport](https://github.com/baduneev/thapathali-campus-passport/tree/70779fbee211943a2059b027eb21acd8c05b8f1a) foundation by Neev Badu and contributors. Campus Arena is a working title. The first local build includes a new menu, free exploration and the ten-stamp Passport game. Multiplayer is [planned](docs/ROADMAP.md).
 
-Walk through a 3D model of Thapathali Campus in Kathmandu, find ten places and collect a stamp at each one. It runs in a web browser, with nothing to install.
+## Start here
 
-**[Play the game](https://thapathali-campus-exp-nb.vercel.app)**
+The workspace already has a local Python environment and generated files. Run `npm start` in this folder and open [the local menu](http://127.0.0.1:3001/) on the machine running Node. The server defaults to loopback. Use `npm start -- 3100` for a different port. Another project may already occupy port 3000.
 
-![The campus gate in the game](src/game/preview.jpg)
+| Route | What opens |
+|---|---|
+| `/` | Campus Arena menu, controls and credits |
+| `/walk/?at=1` | Free roam from the gate, with the original campus map and movement |
+| `/passport/` | The original single-player stamp challenge |
+| `/THIRD_PARTY_NOTICES.txt` | Attribution and full upstream MIT license |
 
-> This is an unofficial student project. The campus did not make or endorse it. Sizes and details are approximate, and the insides of buildings are not shown.
+Walk with WASD or the arrow keys. Drag to look, hold Shift to run and press M for the map. On touchscreens, use the left pad to walk and drag to look. The 3D view needs a WebGL 2 browser. Both modes offer the map if 3D is unavailable.
 
-## What it does
+## Build on a fresh machine
 
-- Lets you walk, run and look around with a keyboard and mouse, or by touch.
-- Has a passport of ten places, each with a clue and a question you can answer by looking around.
-- Has a map with directions and a view from above.
-- Changes the light from morning to night.
-- Draws everything with plain WebGL 2. The page loads no libraries, sets no cookies and sends nothing about the visitor. Stamps are saved only in the visitor's own browser.
-
-| Action | Keyboard and mouse | Touch |
-|---|---|---|
-| Walk | `W` `A` `S` `D` or arrow keys | Left pad |
-| Look | Drag | Drag the scene |
-| Run | Hold `Shift` | Push the pad to its edge |
-| Places and map | `M` | Places button |
-| Passport | `P` | Passport button |
-
-## Build it yourself
-
-You need [Python](https://www.python.org/downloads/) 3.11 and [Node.js](https://nodejs.org) 22 or newer.
+Use Python 3.11 and Node.js 22 or newer. On Debian or Ubuntu install `fonts-liberation`, `fonts-noto-core` and `libfribidi0` for the signs. No npm dependencies, accounts, API keys or original checkout are needed.
 
 ```sh
-git clone https://github.com/baduneev/thapathali-campus-passport.git
-cd thapathali-campus-passport
-python -m pip install -r requirements.txt
-python build.py
-node tools/serve.js
+python3.11 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+npm run build
+npm test
+npm start
 ```
 
-Then open <http://127.0.0.1:8000>. The build takes about a minute.
+On Windows use `py -3.11 -m venv .venv` and `.venv\Scripts\python.exe -m pip install -r requirements.txt` for the first two steps. The npm scripts use that local interpreter automatically.
 
-A [virtual environment](https://docs.python.org/3/library/venv.html) keeps these packages apart from your other projects. On Linux, install the sign fonts first: `sudo apt install fonts-liberation fonts-noto-core libfribidi0`.
+- `npm run build` regenerates the model, movement data, offline walk, Passport files and launcher. Allow a few minutes.
+- `npm run build:arena` refreshes only the menu and its illustration from the generated model.
+- `npm run build -- walk game` refreshes both existing modes after a UI or rendering change.
+- `npm test` checks the tracked files, static server, generated menu, attribution and walking rules. Run `npm run test:game` and `npm run test:walk` for additional browser suites on a machine with a GPU.
+- `npm run start:passport -- 3100` runs the original standalone Passport server.
 
-## How the project is arranged
+The Linux build can produce a different model key from the precomputed visibility data. The renderer falls back to drawing more geometry. See [architecture](docs/ARCHITECTURE.md) and [modelling](docs/MODELLING.md) for details.
 
-| Folder | What is in it |
-|---|---|
-| [`src/campus`](src/campus) | The 3D model, written in Python: `buildings`, `grounds`, `art` and shared `core` tools |
-| [`src/walk`](src/walk) | Walking, walls, light and materials |
-| [`src/game`](src/game) | The passport game and its page |
-| [`assets`](assets) | Surface pictures and visibility lists |
-| [`tests`](tests) | Checks for walking, the page and the game |
-| [`tools`](tools) | Local server, privacy check and speed tools |
-| [`docs`](docs) | [How it works](docs/ARCHITECTURE.md), [changing the model](docs/MODELLING.md) and [publishing](docs/PUBLISHING.md) |
+## Source and rights
 
-## Help improve it
+The first local commit preserves all 113 tracked files from upstream revision `70779fbee211943a2059b027eb21acd8c05b8f1a`. No remote or publishing service is configured. The repository includes the original buildings, campus layout, emblems, wall paintings and photo-derived artwork. The menu illustration is a stylized view of the generated model. Its framing and lighting have no effect on the walk.
 
-Corrections from people who know the campus are especially useful, and you don't need to write code to [report one](https://github.com/baduneev/thapathali-campus-passport/issues/new/choose). [CONTRIBUTING.md](CONTRIBUTING.md) explains how to report a mistake, set up the project and send a change.
+Read [permissions and the request template](docs/PERMISSIONS.md) before distributing any build, game footage or repository. Clearance for excluded material is pending. The original [MIT license](LICENSE), [rights exclusions](NOTICE.md) and [attribution](THIRD_PARTY_NOTICES.txt) are retained. This project is unofficial.
 
-Please don't attach recordings, or photos that show people or number plates.
-
-## Known limits
-
-- Distances come from a campus plan and photos, not from a survey. One plan unit is taken as about 0.16 m.
-- Every door is an entrance only. You can't go inside the buildings.
-- Tested in Chrome and Edge on Windows, and at phone and tablet sizes with simulated touch. Firefox, Safari and real phones still need testing.
-
-## Licence
-
-The code and the model are under the [MIT licence](LICENSE). The campus name, emblem, statues and wall paintings belong to others and are not covered. See [NOTICE.md](NOTICE.md).
+The [archived upstream README](docs/upstream/README.md) and related upstream documents describe the original project. Use [this project's release checklist](docs/PUBLISHING.md) for Campus Arena.

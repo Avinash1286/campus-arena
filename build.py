@@ -1,6 +1,7 @@
-"""Build the campus model, the offline walk and the public game.
+"""Build Campus Arena, the campus model, the offline walk and Passport.
 
-    python build.py          everything, about a minute
+    python build.py          everything, including both game modes
+    python build.py arena    only the local launcher, after the first complete build
     python build.py game     only the game page, after a change in src/game or src/walk
     python build.py glb      also write the model as build/model/campus.glb
 """
@@ -8,11 +9,11 @@ import os, subprocess, sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-STAGES = {'model': 'campus.build', 'world': 'walk.world', 'walk': 'walk.build', 'game': 'game.build', 'glb': 'campus.export'}
+STAGES = {'model': 'campus.build', 'world': 'walk.world', 'walk': 'walk.build', 'game': 'game.build', 'arena': 'arena.build', 'glb': 'campus.export'}
 
 
 def main():
-    wanted = sys.argv[1:] or ['model', 'world', 'walk', 'game']
+    wanted = sys.argv[1:] or ['model', 'world', 'walk', 'game', 'arena']
     unknown = set(wanted) - set(STAGES)
     if unknown:
         raise SystemExit(f"Unknown stage: {', '.join(sorted(unknown))}. Choose from {', '.join(STAGES)}.")

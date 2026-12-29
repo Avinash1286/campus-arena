@@ -1,6 +1,6 @@
 # How it works
 
-`python build.py` runs four stages. Each one reads files made by the stage before it.
+`python build.py` runs five stages. The arena menu and its stylized campus illustration use the same model as the two playable modes.
 
 ```mermaid
 flowchart LR
@@ -12,6 +12,7 @@ flowchart LR
   E[assets] --> C
   E --> D
   D --> F[dist/campus-passport]
+  A -->|build/model| G[src/arena/build.py] --> H[dist/arena]
 ```
 
 | Stage | Command | Result |
@@ -20,6 +21,7 @@ flowchart LR
 | World | `python build.py world` | `build/walk/world.json` with solid shapes, steps, places and doors |
 | Walk | `python build.py walk` | `build/walk/index.html`, one offline page for checking the model |
 | Game | `python build.py game` | `dist/campus-passport`, the public game |
+| Arena | `python build.py arena` | `dist/arena` with the local launcher, overview and notices |
 | Export | `python build.py glb` | `build/model/campus.glb` for Blender and other 3D programs. Not part of the normal build |
 
 ## The model: `src/campus`

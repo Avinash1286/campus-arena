@@ -18,4 +18,4 @@ Everyone is welcome here, whatever their experience, background, identity or bel
 
 The maintainer can edit or remove comments, commits and issues that break these rules, and can block people who keep doing so.
 
-To report a problem, use GitHub's own [reporting tools](https://docs.github.com/en/communities/maintaining-your-safety-on-github/reporting-abuse-or-spam), or contact the maintainer through [their GitHub profile](https://github.com/baduneev). Don't post private details in a public issue.
+To report a problem, contact the Campus Arena project owner privately. Keep personal details out of public issues.

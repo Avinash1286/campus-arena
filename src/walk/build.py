@@ -55,7 +55,10 @@ def main():
         assert page.count(key) == 1, key
         page = page.replace(key, value)
     DEST.parent.mkdir(parents=True, exist_ok=True)
-    DEST.write_text(page, encoding='utf-8')
+    # The walk can be copied as a single offline file. Keep its full attribution inside.
+    notice = (ROOT / 'THIRD_PARTY_NOTICES.txt').read_text(encoding='utf-8')
+    assert '-->' not in notice
+    DEST.write_text(page + '\n<!--\n' + notice + '-->\n', encoding='utf-8')
     print(f'{DEST.relative_to(ROOT)} · {DEST.stat().st_size:,} bytes')
 
 

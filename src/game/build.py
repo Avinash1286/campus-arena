@@ -286,6 +286,8 @@ def main():
         if (HERE / name).exists():
             shutil.copy(HERE / name, GAME / name)
 
+    shutil.copyfile(ROOT / 'THIRD_PARTY_NOTICES.txt', GAME / 'THIRD_PARTY_NOTICES.txt')
+
     # Maintenance notes belong to the offline walk, not to the public page.
     shown = page + '\n'.join(scripts)
     for word in ('recording', 'student photo', 'arked by', 'toilet', 'C:\\', 'reports/', '.mp4', 'IMG_', '__'):
