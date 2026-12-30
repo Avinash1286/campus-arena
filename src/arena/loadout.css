@@ -1,0 +1,73 @@
+#loadout { font-weight:400 }
+#loadout svg,#equipped { color:var(--lime) }
+#equipped { display:inline-block; text-align:left; min-width:7ch; font:700 13px var(--mono) }
+#arsenal {
+  width:min(820px,96vw - 2 * max(env(safe-area-inset-left,0px),env(safe-area-inset-right,0px)));
+  max-height:calc(97dvh - 2 * max(env(safe-area-inset-top,0px),env(safe-area-inset-bottom,0px)));
+  background:#0a1d20; border:1px solid var(--line); padding:clamp(15px,3vw,28px);
+  color:#f1fff8; overscroll-behavior:contain;
+}
+#arsenal::backdrop { background:#020d10d4 }
+#arsenal .guideHead { margin-bottom:18px }
+.arsenalGrid { display:grid; grid-template-columns:28% 1fr; column-gap:20px }
+#weaponList { display:grid; gap:6px; grid-template-rows:repeat(6,1fr) }
+#weaponList button {
+  height:100%; min-width:0; min-height:46px; display:grid; grid-template-columns:26px 1fr;
+  padding:7px 13px; text-align:left; border-color:transparent; line-height:1.1; gap:1px 14px
+}
+#weaponList button[aria-pressed=true] { color:var(--lime); background:#233a31; border-color:#c6fa5699 }
+#weaponList kbd { grid-row:span 2; align-self:center; font:700 13px var(--mono); padding:5px; color:inherit; background:#041518 }
+#weaponList small { color:var(--muted); font:12px var(--mono) }
+.showcase { display:grid; grid-template-rows:minmax(128px,1fr) auto auto; gap:15px; min-width:0 }
+.studio { position:relative; background:radial-gradient(ellipse at 59% 29%,#296160,#0c2429 84%); overflow:hidden }
+.studio::before { content:""; position:absolute; inset:0; opacity:.19;
+  background:linear-gradient(#98d5d741 1px,transparent 1px),linear-gradient(90deg,#98d5d741 1px,transparent 1px);
+  background-size:32px 32px }
+#weaponPreview {
+  position:absolute; inset:6% 2%; margin:auto; max-height:88%; max-width:96%; aspect-ratio:5/2;
+  background-image:url(loadout.webp); background-size:200% 300%; background-repeat:no-repeat;
+  filter:drop-shadow(0 10px 8px #03131699)
+}
+#weaponTitle { display:block; text-transform:uppercase; font-size:18px; letter-spacing:.03em }
+#weaponStats dl { display:grid; grid-template-columns:repeat(4,1fr); margin:10px 0 0; font:700 17px var(--mono) }
+#weaponStats dt { text-transform:uppercase; font-size:12px; color:var(--muted) }
+#weaponStats dd { margin:4px 0 0; color:white }
+.confirmKit { display:flex; align-items:center; gap:12px; justify-content:space-between; border-top:1px solid var(--line); padding-top:12px }
+.confirmKit p { margin:0; color:var(--muted); font-size:14px }
+#equip { height:46px; min-width:156px }
+@media (max-width:850px) {
+  #loadout { font-size:13px; gap:6px }
+  #equipped { display:none }
+}
+@media (max-width:580px) {
+  footer a span,#loadout svg,#help b { display:none }
+  footer { gap:6px }
+  #arsenal { padding:14px }
+  #weaponList kbd { display:none }
+  #weaponList button { display:flex; flex-direction:column; align-items:start; padding:3px 7px; font-size:14px }
+  #weaponList small { font-size:11px }
+}
+@media (max-width:534px) and (orientation:portrait) {
+  .arsenalGrid { grid-template-columns:100%; row-gap:12px }
+  #weaponList { grid-template-columns:repeat(3,1fr); grid-template-rows:repeat(2,1fr) }
+  #arsenal h2 { font-size:24px }
+  #weaponStats dt { font-size:10px }
+}
+@media (max-height:530px) {
+  #arsenal { padding:7px 14px 10px }
+  #arsenal .guideHead { margin:0 0 5px }
+  #arsenal h2 { font-size:23px }
+  #arsenalClose { height:36px }
+  #weaponList { gap:3px }
+  #weaponList button { min-height:37px; padding:2px 8px; font-size:14px }
+  #weaponList small { font-size:11px }
+  .arsenalGrid { column-gap:12px }
+  .showcase { grid-template-rows:minmax(107px,1fr) auto auto; gap:6px }
+  .confirmKit { padding-top:5px; gap:6px }
+  .confirmKit p { font-size:12px }
+  #equip { min-width:135px; padding:0 7px; height:39px; font-size:14px }
+  #weaponTitle { font-size:14px }
+  #weaponStats dl { margin-top:5px; font-size:14px }
+  #weaponStats dt { font-size:10px }
+  #weaponStats dd { margin-top:2px }
+}

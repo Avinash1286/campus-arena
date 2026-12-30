@@ -1,15 +1,32 @@
-# Campus Arena deployment
+# Publishing Campus Arena
 
-The public game and original solo modes share one origin. Each invitation contains a random room code in the URL fragment. Session storage keeps the reconnection token separate from the invite. The server exposes nicknames to the other player. There is no public room list.
+The [public game](https://campus-arena-duels.abinashyadav3-141.chatgpt.site/) serves the arena, Passport and the original walk on the same origin. Anyone with a room link can take an available seat before the round starts. Players choose nicknames that other guests can see. There is no public room list. The URL fragment carries the eight-character invite code. Session storage keeps the private rejoin credential in the original tab.
 
-## Hosted game
+## Build and verify
 
-Run `npm ci`, `npm run build`, `npm test` and `npm run build:site`. The hosted build places the menu, arena assets, Passport and offline walk in `dist/client`. The ES module at `dist/server/index.js` handles same-origin POST requests to `/api/duel`. The D1 binding is `DB`. Include the hosting manifest, root `drizzle/` migrations with their journal, and the built output in the Sites package. Keep private records and the full upstream history out of the deployment.
+1. Follow the [fresh checkout instructions](../README.md#build-on-a-fresh-machine). Run `npm ci`, `npm run build` and `npm test`. The daylight build should report a full bake or reuse a full cached volume.
+2. Run `npm run test:arena:browser` and `npm run test:arena:webgl` with Chromium installed. The browser checks cover real page interactions and the software WebGL check exercises the 3D shaders. Use `npm run bench:arena` to reproduce the eight-seat delay and jitter scenarios locally.
+3. Run `npm run build:site`. This packages the existing build into `dist/client`, writes the Worker to `dist/server/index.js`, and copies the schema and hosting metadata. Include the root `drizzle/` migrations with their journal, hosting manifest, built metadata, migrations, client and server in the Sites package.
+4. Verify that the live D1 binding is named `DB` and has the `duel_rooms` table. Keep private files and repository history out of the public assets. Check [third-party notices](../THIRD_PARTY_NOTICES.txt) and [permissions](PERMISSIONS.md) when distribution changes.
 
-Each active client polls for state and sends inputs. The Worker advances the same 30 Hz simulation as the local server. Concurrent updates use a version check and retry. The room row stores seats, names, tokens, input acknowledgements and match state. The last explicit leave deletes the row. Idle rows expire after 30 minutes and are cleaned up on room creation. This design targets casual 1v1 play. Network delay and database contention affect response time. Hits use server positions at the simulation tick with no latency rewind.
+## Hosted networking
 
-Confirm the live database has the `duel_rooms` table. From two separate browser sessions create a room, follow the invite, verify a third entrant is rejected, ready up and score. Confirm both clients see the same score. Check respawn, reconnect, leave and a new room. Exercise both graphics modes and solo links. Check [third-party notices](../THIRD_PARTY_NOTICES.txt) and review [permissions](PERMISSIONS.md) when distribution changes.
+Joining, loading, voting and leaving use same-origin POST requests to `/api/duel`. Hosts supporting WebSocket upgrades also offer `/api/duel/stream` to carry active play, including grenade throws and team pings. When a stream is unavailable or interrupted, inputs fall back to HTTP using the same credential and sequence numbers. A broken stream does not require a second seat. The client rejects stale revisions and limits outstanding requests. In a small room on a responsive stream, the target interval is 34 ms. It increases to 40 or 48 ms in larger rooms and backs off as round-trip time grows.
+
+The Worker serializes requests in one room row using an atomic SQLite append. A checkpoint stores the exact simulation state, including pending inputs, moving projectiles and recent poses. Concurrent requests replay the ordered suffix. A background write can replace the completed prefix without overwriting newer entries. Checkpoints are attempted every ten entries or when a request crosses a 100 ms boundary. A warm Worker can reuse a simulation only when the journal proves it has the same prefix. A cold Worker can reconstruct the room from D1 alone.
+
+Server time advances the simulation at 60 steps per second. The browser predicts movement and weapon actions, then corrects against the server. New commands carry unacknowledged actions and the last received effect ID. A trigger can be repeated safely within the 42-step acceptance window. Throws are limited to one per player life. Pings carry the simulation tick so a stalled stream cannot refresh a mark via an HTTP retry. The server checks a shot against up to 350 ms of pose history and sweeps each projectile through cover and its targets. Transport delays, lost connectivity and database load still affect what players see.
+
+After 6.5 seconds of silence, a hosted seat is considered disconnected. A disconnected player has 20 seconds to reconnect. Explicitly leaving releases the seat immediately. The last leave deletes the room. Idle rows expire after 30 minutes and are cleaned up on room creation.
+
+## Live release checks
+
+- Create a two-seat room, follow the link from a second session and verify a third entrant gets a full-room message. Check both players can ready up, move, fire, respawn and see the same score. Play to the end, vote for a rematch and leave.
+- Repeat with eight guests in a team mode. Check that the ninth guest cannot join. Refresh an active tab and verify its seat and score survive. Inspect the scoreboard for the graphics path, frame rate, latency and received updates per second.
+- In a three-person team room, mark with Z. Check the other team cannot see it and the mark expires. Throw with T and verify the same explosion appears for all three players. Confirm an ammo case refills magazines and leaves the grenade count unchanged.
+- On a phone, verify the portrait prompt, fullscreen request, landscape controls, one-handed weapon picker and readable pause menu. A browser may deny orientation lock or hide its fullscreen API. Rotate manually if needed.
+- Check the 3D and Lite graphics paths, a bot match, the two solo links and the credits link. Use a separate test room for each group.
 
 ## Node server
 
-`npm start` binds loopback by default and uses WebSockets at `/ws`. `npm run lan` enables local-network invites. This process keeps rooms in memory and closes them on restart. If hosting it behind a TLS proxy, set `PUBLIC_ORIGIN` to the external HTTPS origin and forward WebSocket upgrades to that process. Serve only the generated routes. The server maps `/` to `dist/arena/`, `/passport/` to `dist/campus-passport/` and `/walk/` to `build/walk/index.html`.
+`npm start` binds loopback by default and uses WebSockets at `/ws`. `npm run lan` enables local-network invites. This process keeps rooms in memory and closes them on restart. When hosting behind a TLS proxy, set `PUBLIC_ORIGIN` to the external HTTPS origin and forward WebSocket upgrades. Serve only the generated routes. The server maps `/` to `dist/arena/`, `/passport/` to `dist/campus-passport/` and `/walk/` to `build/walk/index.html`.

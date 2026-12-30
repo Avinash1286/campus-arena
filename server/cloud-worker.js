@@ -1,152 +1,252 @@
-// Bundle as an ES module. D1 holds one private checkpoint per duel, never the map.
+// The hosted version has no sticky sessions. An atomic SQLite append orders
+// commands from all eight peers in one round trip. Each Worker simulates the
+// same ordered suffix. Saving a checkpoint is off the response path, and can
+// never discard another player's concurrent update.
 import world from '../dist/arena/world.json' with {type: 'json'};
 import rooms from './rooms.js';
+import stream from './stream.js';
+import checkpoint from './checkpoint.js';
 import duel from './duel.js';
 
-const {Room, roomCode, TICK_RATE} = rooms;
-const IDLE = 8000, TTL = 30 * 60_000, MAX_STEPS = 12;
-const connected = () => {};
-const reply = (messages, status = 200) =>
-  Response.json({messages}, {status, headers: {'Cache-Control': 'no-store'}});
-const fail = message => reply([{type: 'error', message}]);
+const {Room,roomCode,nickname,inputOf,TICK_RATE,VERSION}=rooms;
+const IDLE=6500, REJOIN_WINDOW=20_000, TTL=30*60_000, MAX_STEPS=TICK_RATE, MAX_LOG=96*1024;
+const connected=()=>{};
+const reply=(messages,status=200)=>Response.json({messages},{status,headers:{'Cache-Control':'no-store'}});
+const fail=message=>reply([{type:'error',message}]);
+const notFound=()=>fail('Room not found. Check the code or ask for a new invite.');
+const codePattern=/^[A-Z2-9]{8}$/;
+const isToken=s=>typeof s==='string' && /^[0-9a-f-]{36}$/.test(s);
+const rowKey=code=>'v2/'+code;
 
-function save(room) {
-  const {seats, round, phase, deadline, activity, lastTick, match} = room;
-  return JSON.stringify({round, phase, deadline, activity, lastTick,
-    seats: seats.map(s => s && {...s, send: !!s.send}),
-    match: match?.checkpoint() ?? null});
+function save(room,base) {
+  const {capacity,mode,seats,round,phase,deadline,activity,lastTick,at,match}=room;
+  return JSON.stringify(checkpoint.pack({base,capacity,mode,round,phase,deadline,activity,lastTick,at,
+    seats:seats.map(s=>s && {...s,send:!!s.send}),match:match?.checkpoint() ?? null}))+'\n';
 }
-
-function load(code, state, now) {
-  const room = Object.assign(new Room(code, world, now), JSON.parse(state));
-  if (room.match) room.match = duel.createDuel(world, room.match);
-  for (const s of room.seats) if (s) s.send = s.send ? connected : null;
+function load(code,raw) {
+  const state=checkpoint.unpack(JSON.parse(raw));
+  const room=Object.assign(new Room(code,world,state.at),state);
+  room.polling=true;
+  if (room.match) room.match=duel.createDuel(world,room.match);
+  for (const s of room.seats) if (s) s.send=s.send ? connected : null;
   return room;
 }
-
-// Each poll advances the shared wall clock once, regardless of which peer sent it.
-// Keep the current tick for the new input. A long offline interval never replays
-// thousands of ticks using an old command.
-function advance(room, now) {
-  for (const [id, seat] of room.seats.entries()) {
-    if (seat?.send && now - seat.seen >= IDLE) room.disconnect(id, seat.seen + IDLE);
+// Keep the current tick for newly received commands. Advancing by timestamps,
+// rather than by request count, prevents fast polling from accelerating a round.
+function advance(room,now) {
+  for (const [i,s] of room.seats.entries()) {
+    if (s?.rejoin && now>=s.rejoin.until) delete s.rejoin;
+    if (s?.send && now-s.seen>=IDLE) room.disconnect(i,s.seen+IDLE);
   }
-  const tick = Math.floor(now * TICK_RATE / 1000);
-  const previous = Math.max(room.lastTick ?? tick, tick - MAX_STEPS);
-  room.lastTick = Math.max(previous, tick);
-  if (room.phase !== 'play' && room.phase !== 'countdown') {
+  const tick=Math.floor(now*TICK_RATE/1000);
+  const previous=Math.max(room.lastTick ?? tick,tick-MAX_STEPS);
+  room.lastTick=tick;
+  if (room.phase!=='play' && room.phase!=='countdown') {
     room.advance(now);
     return false;
   }
-  for (let n = previous + 1; n < tick; n++) room.advance(n * 1000 / TICK_RATE);
-  return previous < tick;
+  for (let n=previous+1;n<tick;n++) room.advance(n*1000/TICK_RATE);
+  return tick>previous;
 }
-
-function processPoll(room, body, now, fresh) {
-  const messages = [], first = body.messages[0];
-  const step = advance(room, now);
-  if (!fresh && room.seats.every(s => !s)) return {response: fail('Room not found.'), write: true};
-  let id;
-  if (first?.type === 'enter') {
-    // Reloading a tab can happen before its previous connection times out.
-    const existing = room.seats.findIndex(s => s?.send && s.token === first.token);
-    if (existing >= 0) room.disconnect(existing, now);
-    const joined = room.enter(connected, first.name, first.token, now);
-    if (!joined) return {response: fail('Room full. This duel already has two players.')};
-    id = joined.id;
-    messages.push({type: 'welcome', code: room.code, id, token: joined.seat.token,
-      restored: joined.restored, inviteOrigin: ''});
-  } else {
-    id = room.seats.findIndex(s => s && s.token === body.token);
-    if (id < 0) return {response: fail('Seat expired. Rejoin with the room code.')};
+function validate(body) {
+  const records=body?.messages;
+  if (!Array.isArray(records) || records.length>10) return null;
+  const first=records[0];
+  if (first?.type==='enter') {
+    if (records.length!==1) return null;
+    if (first.version!==VERSION) return {outdated:true};
+    return {enter:true,create:first.create===true,compact:first.compact===true,code:first.code,capacity:first.capacity,mode:duel.rules.find(first.mode).key,
+      name:nickname(first.name),token:isToken(first.token) ? first.token : null,
+      rejoinId:isToken(first.rejoinId) ? first.rejoinId : null,issued:crypto.randomUUID()};
   }
-  const seat = room.seats[id];
+  if (!isToken(body.token)) return null;
+  const actions=[];
+  for (const m of records) {
+    if (m?.type==='input') {
+      const value=inputOf(m);
+      if (!value || !Number.isSafeInteger(m.round)) return null;
+      actions.push({type:'input',round:m.round,...value});
+    } else if (m?.type==='pingMark' || m?.type==='throw') {
+      const aim=rooms.aimOf(m);
+      if (!aim) return null;
+      actions.push(aim);
+    } else if (m?.type==='ready') actions.push({type:'ready',value:m.value===true,
+      weapon:Number.isInteger(m.weapon) && duel.WEAPONS[m.weapon] ? m.weapon : 0});
+    else if (m?.type==='loaded' || m?.type==='leave') actions.push({type:m.type});
+    else return null;
+  }
+  return {code:body.code,token:body.token,actions};
+}
+function welcome(room,id,restored) {
+  return {id,welcome:{type:'welcome',code:room.code,id,token:room.seats[id].token,restored,inviteOrigin:'',stream:typeof WebSocketPair!=='undefined'}};
+}
+function act(room,command) {
+  const now=room.at;
+  if (command.enter) {
+    // A lost response may be retried after the seat token has rotated. Only
+    // the original request can recover that welcome, without resetting play.
+    if (command.token) {
+      const id=room.seats.findIndex(s=>s?.rejoin?.token===command.token);
+      if (id>=0) return room.seats[id].rejoin.id===command.rejoinId ?
+        welcome(room,id,true) : {error:'Seat expired. Rejoin using the invite link.'};
+    }
+    const existing=room.seats.findIndex(s=>s?.send && s.token===command.token);
+    if (existing>=0) room.disconnect(existing,now);
+    const joined=room.enter(connected,command.name,command.token,now,command.issued);
+    if (!joined) return {error:room.playing ? 'Round in progress. Join between rounds.' : 'Room full. All seats are taken.'};
+    joined.seat.compact=!!command.compact;
+    if (joined.restored && command.rejoinId) {
+      joined.seat.rejoin={token:command.token,id:command.rejoinId,until:now+REJOIN_WINDOW};
+    }
+    return welcome(room,joined.id,joined.restored);
+  }
+  const id=room.seats.findIndex(s=>s && s.token===command.token);
+  if (id<0) return {error:'Seat expired. Rejoin using the invite link.'};
+  const seat=room.seats[id];
   if (!seat.send) {
-    seat.send = connected;
-    seat.until = 0;
-    if (seat.loaded) room.command(id, {type: 'loaded'}, now);
+    seat.send=connected;
+    seat.until=0;
+    if (seat.loaded) room.command(id,{type:'loaded'},now);
   }
-  const elapsed = Math.max(0, now - (seat.seen ?? now));
-  if (!body.messages.length && elapsed < 1000 && (room.phase === 'lobby' || room.phase === 'end')) {
-    // Read-only waiting polls need just one persisted heartbeat per second.
-    return {response: current(room, id, messages, now)};
-  }
-  seat.credit = Math.min(6, (seat.credit ?? 6) + elapsed / 40) - 1;
-  if (seat.credit < 0) return {response: reply([], 409)};
-  seat.seen = now;
-  for (const data of body.messages) {
-    if (data.type === 'leave') {
-      room.remove(id);
-      return {response: reply([]), write: true};
+  const elapsed=Math.max(0,now-seat.seen);
+  seat.credit=Math.min(12,(seat.credit ?? 12)+elapsed/25);
+  seat.seen=now;
+  if (seat.credit<1 && !command.actions.some(a=>a.type==='leave')) return {id};
+  seat.credit--;
+  for (const action of command.actions) {
+    if (action.type==='leave') {
+      room.remove(id,now);
+      return {left:true};
     }
-    if (data.type === 'ping') messages.push({type: 'pong'});
-    else if (data.type !== 'enter') room.command(id, data, now);
+    room.command(id,action,now);
   }
-  if (step) room.advance(now);
-  return {response: current(room, id, messages, now), write: true};
+  return {id};
 }
-
-function current(room, id, messages, now) {
-  // Use the same redacted peer state and acknowledgements as the socket server.
-  room.seats[id].send = state => messages.push(state);
-  room.broadcast(now);
-  return reply(messages);
+function execute(room,command) {
+  room.at=Math.max(room.at,command.at);
+  const step=advance(room,room.at);
+  if (room.seats.every(s=>!s)) return {error:'Room expired. Ask for a new invite.'};
+  const result=act(room,command);
+  if (step) room.advance(room.at);
+  return result;
 }
-
-async function poll(db, body) {
-  const first = body.messages[0];
-  const entering = first?.type === 'enter', fresh = entering && first.create === true;
-  if (entering && first.version !== 1) return fail('Refresh to join with the current game version.');
-  if (!entering && typeof body.token !== 'string') return fail('Seat expired. Rejoin with the room code.');
-  if (fresh) await db.prepare('DELETE FROM duel_rooms WHERE expires_at <= ?').bind(Date.now()).run();
-  // Two clients can read the same version. Only the winner of the conditional
-  // write replies with that result. The other replays against the newer row.
-  for (let attempt = 0; attempt < 4; attempt++) {
-    const code = fresh ? roomCode() : entering ? first.code : body.code;
-    if (typeof code !== 'string' || !/^[A-Z2-9]{8}$/.test(code)) return fail('Room not found.');
-    const row = fresh ? null : await db.prepare(
-      'SELECT version, state, expires_at FROM duel_rooms WHERE code = ?').bind(code).first();
-    const now = Date.now();
-    if (!fresh && (!row || row.expires_at <= now)) return fail('Room not found. Ask for a new invite.');
-    const room = fresh ? new Room(code, world, now) : load(code, row.state, now);
-    const {response, write} = processPoll(room, body, now, fresh);
-    if (!write) return response;
-    let statement;
-    if (fresh) {
-      statement = db.prepare('INSERT OR IGNORE INTO duel_rooms (code, version, state, expires_at) VALUES (?, 1, ?, ?)')
-        .bind(code, save(room), now + TTL);
-    } else if (room.seats.every(s => !s)) {
-      statement = db.prepare('DELETE FROM duel_rooms WHERE code = ? AND version = ?').bind(code, row.version);
-    } else {
-      statement = db.prepare('UPDATE duel_rooms SET state = ?, expires_at = ?, version = version + 1 WHERE code = ? AND version = ?')
-        .bind(save(room), now + TTL, code, row.version);
-    }
-    if ((await statement.run()).meta.changes === 1) return response;
+function packet(room,result,revision) {
+  if (result.error) return fail(result.error);
+  if (result.left) return reply([]);
+  const seat=room.seats[result.id];
+  const state=room.state(room.at);
+  state.revision=revision;
+  // Never send session tokens, the command log or rewind history to peers.
+  const message=room.personalize(seat.compact ? rooms.wire.pack(state,seat.input?.seenEvent) : state,result.id);
+  return reply(result.welcome ? [result.welcome,message] : [message]);
+}
+async function create(db,cmd) {
+  const now=Date.now();
+  await db.prepare('DELETE FROM duel_rooms WHERE expires_at <= ?').bind(now).run();
+  for (let n=0;n<4;n++) {
+    const code=roomCode(),room=new Room(code,world,now,cmd.capacity,cmd.mode);
+    room.at=now;room.polling=true;
+    const result=act(room,cmd);
+    const op=await db.prepare('INSERT OR IGNORE INTO duel_rooms (code, version, state, expires_at) VALUES (?, 1, ?, ?)')
+      .bind(rowKey(code),save(room,1),now+TTL).run();
+    if (op.meta.changes===1) return packet(room,result,1);
   }
-  return reply([], 409);
+  return reply([],503);
 }
-
+// A warm Worker often receives consecutive revisions for the same match.
+// Treat its local copy as disposable. Only the exact SQL-returned prefix
+// proves that this revision extends the simulation. A different checkpoint,
+// a cold start or out-of-order delivery always works from the database alone.
+const recent=new Map();
+function replay(code,row) {
+  const cached=recent.get(code);
+  recent.delete(code); // exclusive ownership until the response is serialized
+  const reuse=cached && cached.version<row.version && row.state.startsWith(cached.raw);
+  const lines=(reuse ? row.state.slice(cached.raw.length) : row.state).trimEnd().split('\n');
+  const room=reuse ? cached.room : load(code,lines[0]);
+  const base=room.base, start=reuse ? cached.start : room.at;
+  let result,previous=start;
+  for (let k=reuse ? 0 : 1;k<lines.length;k++) {
+    previous=room.at;
+    result=execute(room,JSON.parse(lines[k]));
+  }
+  // Only the revision crossing a threshold should attempt the checkpoint.
+  // Later crossings retry if an earlier background write never completed.
+  const due=(row.version-base)%10===0 || Math.floor((room.at-start)/100)>Math.floor((previous-start)/100);
+  return {room,base,start,due,result};
+}
+async function compact(db,room,row,base) {
+  if (room.seats.every(s=>!s)) {
+    await db.prepare('DELETE FROM duel_rooms WHERE code = ? AND version = ?')
+      .bind(rowKey(room.code),row.version).run();
+    return;
+  }
+  // Replacing only the prefix preserves entries appended while this Worker
+  // was computing the match. A newer checkpoint always wins.
+  const oldPrefix='{"base":'+base+',';
+  await db.prepare('UPDATE duel_rooms SET state = ? || substr(state, ?) WHERE code = ? AND instr(state, ?) = 1')
+    .bind(save(room,row.version),row.chars+1,rowKey(room.code),oldPrefix).run();
+}
+async function poll(db,command,ctx) {
+  if (!command) return fail('Invalid room request.');
+  if (command.outdated) return fail('Refresh to join with the new version.');
+  if (command.create) return create(db,command);
+  const {code,token}=command;
+  if (typeof code!=='string' || !codePattern.test(code)) return notFound();
+  const now=Date.now();
+  command.at=now;
+  const record=JSON.stringify(command)+'\n';
+  // One SQL command serializes writes. No read/compare/retry race on the hot path.
+  const row=await db.prepare(
+    'UPDATE duel_rooms SET state = state || ?, version = version + 1, expires_at = ? '+
+    'WHERE code = ? AND expires_at > ? AND length(state) < ? AND (? = 1 OR instr(state, ?) > 0) '+
+    'RETURNING version, state, length(state) AS chars')
+    .bind(record,now+TTL,rowKey(code),now,MAX_LOG,command.enter ? 1 : 0,token || '').first();
+  if (!row) {
+    const old=await db.prepare('SELECT version, state, length(state) AS chars FROM duel_rooms WHERE code = ? AND expires_at > ?')
+      .bind(rowKey(code),now).first();
+    if (!old) return notFound();
+    if (old.chars<MAX_LOG) return fail('Seat expired. Rejoin using the invite link.');
+    const {room,base}=replay(code,old);
+    await compact(db,room,old,base);
+    return reply([],409);
+  }
+  const {room,base,start,due,result}=replay(code,row);
+  // A poll appended behind the last leave defeats its versioned DELETE. The
+  // latest writer must finish cleaning up even when its own token is stale.
+  const sync=result.left || room.seats.every(s=>!s);
+  if (sync || command.enter || due) {
+    const flush=compact(db,room,row,base);
+    if (ctx?.waitUntil && !sync) ctx.waitUntil(flush);
+    else await flush;
+  }
+  const response=packet(room,result,row.version);
+  if (!sync && !result.error && room.phase==='play') {
+    for(const [name,item] of recent) if(now-item.at>2000) recent.delete(name);
+    if(recent.size>=8) recent.delete(recent.keys().next().value);
+    recent.set(code,{raw:row.state,version:row.version,room,start,at:now});
+  }
+  return response;
+}
 export default {
-  async fetch(request, env) {
-    const url = new URL(request.url);
-    if (url.pathname !== '/api/duel') return env.ASSETS.fetch(request);
-    const origin = request.headers.get('Origin');
-    if (request.method !== 'POST' || (origin && origin !== url.origin)) return fail('Invalid room request.');
-    if (Number(request.headers.get('Content-Length')) > 16384) return fail('Message too large.');
-    let body;
+  async fetch(request,env,ctx) {
+    const url=new URL(request.url);
+    if (url.pathname==='/api/duel/stream')
+      return stream.upgrade(request,(body,tasks)=>poll(env.DB,validate(body),tasks));
+    if (url.pathname!=='/api/duel') return env.ASSETS.fetch(request);
+    const origin=request.headers.get('Origin');
+    if (request.method!=='POST' || (origin && origin!==url.origin)) return fail('Invalid room request.');
+    if (Number(request.headers.get('Content-Length'))>8192) return fail('Message too large.');
+    let command;
     try {
-      const raw = await request.text();
-      if (raw.length > 16384) return fail('Message too large.');
-      body = JSON.parse(raw);
+      const raw=await request.text();
+      if (raw.length>8192) return fail('Message too large.');
+      command=validate(JSON.parse(raw));
     } catch { return fail('Invalid room request.'); }
-    if (!Array.isArray(body?.messages) || body.messages.length > 32 ||
-        body.messages.some((m, i) => typeof m?.type !== 'string' || (m.type === 'enter' && i > 0))) {
-      return fail('Invalid room messages.');
-    }
-    try { return await poll(env.DB, body); }
+    try { return await poll(env.DB,command,ctx); }
     catch (error) {
-      console.error('Room storage error', error.name);
-      return reply([], 503);
+      console.error('Room storage error',error.name);
+      return reply([],503);
     }
   }
 };

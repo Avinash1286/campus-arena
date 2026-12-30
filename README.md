@@ -2,29 +2,68 @@
 
 An independent game project built on the full [Thapathali Campus Passport](https://github.com/baduneev/thapathali-campus-passport/tree/70779fbee211943a2059b027eb21acd8c05b8f1a) foundation by Neev Badu and contributors.
 
-## Play a duel
+## Play with friends
 
-Open [Campus Arena](https://campus-arena-duels.abinashyadav3-141.chatgpt.site/) in a browser. Enter an optional nickname, select **Create room**, then **Copy link**. Send the room link to one friend. They can open it and choose **Join duel** or use **Join room** with the eight-character code. When both players select **Ready up**, the game counts down from three. Anyone with the code can take a vacant seat.
+1. Open [Campus Arena](https://campus-arena-duels.abinashyadav3-141.chatgpt.site/). Choose a mode and the maximum room size. For a duel, choose **Free-for-all** and **2**.
+2. Enter an optional nickname and select **Create room**. Use **Copy link** to invite friends. Anyone with the link or the eight-character code can take an open seat before the round starts.
+3. Friends open the link and choose **Join match**, or choose **Join room** on the home screen and paste the code or link. Wait until everyone you want to play with has joined.
+4. Choose your starting gun with **Loadout**. Everyone selects **Ready up**. At least two players are required. The three-second countdown starts as soon as everyone in the room is ready, even if there are spare seats.
+5. Vote for **Rematch** at the results screen to play again. New guests can join between rounds.
 
-Start on the basketball court and explore the entire campus. Each player has 100 shield. Four pulse hits earn a tag. After a tag you respawn in three seconds with two seconds of protection, which ends early if you shoot. First to five tags or the higher score after three minutes wins. Equal scores at the buzzer are a draw. Both players can choose **Rematch**.
+To learn the controls, choose **Practice**. Pick one to seven bots and a difficulty. After loading the map the match runs on your device.
+
+### Match rules
+
+Rounds open on different lanes around the basketball court. The full campus is open for play. The first player or team to reach the goal wins. Otherwise the higher score after three minutes wins, with a draw on equal scores. Team modes split players between Lime and Ember and disable friendly fire.
+
+| Mode | Goal | How to score |
+| --- | ---: | --- |
+| Free-for-all | 5 | Tag any rival |
+| Team clash | 12 | Tag opponents |
+| Three posts | 60 | Stand in the rings to claim them. Owned posts score every two seconds |
+| Moving zone | 50 | Hold the active ring. It moves every 25 seconds |
+| Badge rush | 10 | Collect opposing badges. Recover friendly badges to deny points |
+| Flag run | 3 | Bring the enemy flag back while your flag is home |
+
+Each player starts with 100 shield. Weapon, range and hit location affect damage. A tag sends you back to a new location after three seconds. The game favors cover, space between players and routes away from recent deaths. Your two seconds of protection end early when you fire, throw a grenade or take the other team's flag.
+
+- Each life starts with one grenade. The fuse lasts 2.2 seconds, including bounces. Walls shield players from the blast. Your own grenade can hurt you.
+- Walk over a teal case to recover up to 40 shield or an amber case to fill all six magazines. Cases are shared. A used case reappears in 22 seconds.
+- In team modes, mark a location under your reticle. Only your team sees the ping, and it disappears after six seconds. Use the compass to call out a bearing.
+
+If a connection drops, return in the same tab. The server holds your seat for 20 seconds after detecting the disconnect. Other players keep playing while both sides still have opponents. Leaving intentionally releases the seat.
+
+### Controls
 
 | Action | Keyboard and mouse | Touchscreen |
 | --- | --- | --- |
-| Move and sprint | WASD and Shift | Left pad, push fully to sprint |
-| Aim | Click into the view, move the mouse | Drag in the view |
-| Fire | Hold left click or Space | Hold Fire |
+| Move and sprint | WASD, hold Shift while moving forward | Left pad, push to the edge to sprint |
+| Look | Click the game, then move the mouse | Drag on the right |
+| Fire | Hold left click or F | Hold Fire and drag to follow a target |
+| Aim down sights | Hold right click | Tap the crosshair |
+| Jump | Space | Up arrow |
+| Crouch or slide | Hold C, start during a sprint to slide | Tap the down arrow |
+| Change weapon | 1–6, wheel or Q | Tap the double arrows to cycle, hold to pick |
 | Reload | R | Tap ammo |
-| Leave | Esc to free the pointer, then menu | Open the menu |
+| Throw grenade | T | Tap the grenade |
+| Team ping | Z or middle click | Tap the radar |
+| First or third person | V | Tap 1P or 3P |
+| Scores and performance | Hold Tab | Tap the timer, then tap the board to dismiss |
+| Sound and aim sensitivity | M for mute, Esc for menu | Open the match menu |
+| Bounced light (3D) | G | Toggle in the match menu |
+| Leave | Esc, then Leave room | Menu, then Leave room |
 
-The 3D setting uses the full campus geometry with simplified colors. Auto uses Lite on software graphics. Lite shares the same movement map with a simpler, shorter view. Pulses use approximate heights over the original collision footprints. If a connection drops, the server holds the seat for 20 seconds after detecting it. Return in the same tab to reclaim it. An explicit leave frees the seat and resets the match.
+The six slots hold the Kestrel carbine, Swift SMG, Breaker pump shotgun, Lynx marksman rifle, Finch pistol and Bison light machine gun. Magazines retain their own ammo when switching. Empty weapons reload automatically. Use headphones to tell which direction shots, footsteps, reloads and grenade bounces come from. Crouching quiets footsteps.
+
+Phones require landscape. The game requests fullscreen and orientation lock on entry. Where a browser or device denies those requests, rotate manually to use the full available browser area. Keep **Graphics** set to **Auto** for adaptive resolution and automatic Lite fallback. **3D** uses WebGL 2, **Native** targets the display resolution within GPU limits, and **Lite** uses a reduced campus mesh with software depth testing. A simpler canvas fallback supports browsers without WebAssembly. Collision heights and hit regions approximate the visible geometry.
 
 ## Local play
 
-Run `npm start` in a built checkout and open [the local menu](http://127.0.0.1:3001/). For two devices on a trusted network, run `npm run lan` and use the printed LAN address. This listens on all IPv4 interfaces. Use `npm start -- 3100` for a different local port. Rooms are separate on each server.
+Run `npm start` in a built checkout and open [the local menu](http://127.0.0.1:3001/). For devices on a trusted network, run `npm run lan` and use the printed LAN address. This listens on all IPv4 interfaces. Use `npm start -- 3100` for a different local port. Rooms are separate on each server.
 
 | Route | What opens |
 |---|---|
-| `/` | 1v1 room creation, joining, controls and credits |
+| `/` | Online rooms for 2–8, bot practice, controls and credits |
 | `/walk/?at=1` | Free roam from the gate, with the original campus map and movement |
 | `/passport/` | The original single-player stamp challenge |
 | `/THIRD_PARTY_NOTICES.txt` | Attribution and full upstream MIT license |
@@ -33,7 +72,7 @@ In solo modes, walk with WASD or the arrow keys. Drag to look, hold Shift to run
 
 ## Build on a fresh machine
 
-Use Python 3.11 and Node.js 22.13 or newer. On Debian or Ubuntu install `fonts-liberation`, `fonts-noto-core` and `libfribidi0` for the signs. Local play needs no accounts or API keys.
+Use Python 3.11 and Node.js 22.13 or newer. On Debian or Ubuntu install `fonts-liberation`, `fonts-noto-core` and `libfribidi0` for the signs. Install a C++17 compiler such as g++ or clang++ to bake the daylight volume. Without one the build can use uniform ambient light. Local play needs no accounts or API keys.
 
 ```sh
 python3.11 -m venv .venv
@@ -50,6 +89,11 @@ On Windows use `py -3.11 -m venv .venv` and `.venv\Scripts\python.exe -m pip ins
 - `npm run build:arena` regenerates the menu, multiplayer client, collision data and binary mesh from the existing model.
 - `npm run build -- walk game` refreshes both existing modes after a UI or rendering change.
 - `npm test` checks the tracked files, server, generated menu, attribution, walking rules, duel simulation, WebSockets and the hosted room protocol. Run `npm run test:game` and `npm run test:walk` for additional browser suites on a machine with a GPU.
+- `npm run test:arena:browser` checks desktop, touch, invite links, reconnects, eight browser guests and the sound bank. Use a local Chromium executable. Set `CHROMIUM` to its path if needed.
+- `npm run test:arena:webgl` draws the full 3D scene with Chromium's software WebGL backend. It checks first-person hands, the shoulder camera and indirect light.
+- `npm run bench:arena` simulates eight clients at several latency and jitter levels. The output measures the simulation and transport, independently of graphics performance.
+- `npm run art:arena` uses Chromium to bake Lite weapon and character sprites after a model change. Rebuild the arena to serve the new sprites.
+- `npm run art:loadout` renders the starting-weapon images with Blender from the same weapon meshes.
 - `npm run build:site` packages an existing full build with the Worker and D1 schema. See [publishing](docs/PUBLISHING.md).
 - `npm run start:passport -- 3100` runs the original standalone Passport server.
 

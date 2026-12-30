@@ -1,6 +1,6 @@
 # How it works
 
-`python build.py` runs five stages. The arena menu and its stylized campus illustration use the same model as the two playable modes.
+`python build.py` runs five stages. The arena, its menu illustration and both original single-player modes share the campus geometry.
 
 ```mermaid
 flowchart LR
@@ -21,7 +21,7 @@ flowchart LR
 | World | `python build.py world` | `build/walk/world.json` with solid shapes, steps, places and doors |
 | Walk | `python build.py walk` | `build/walk/index.html`, one offline page for checking the model |
 | Game | `python build.py game` | `dist/campus-passport`, the public game |
-| Arena | `python build.py arena` | `dist/arena` with the local launcher, overview and notices |
+| Arena | `python build.py arena` | `dist/arena` with the multiplayer game, menu, map, audio and notices |
 | Export | `python build.py glb` | `build/model/campus.glb` for Blender and other 3D programs. Not part of the normal build |
 
 ## The model: `src/campus`
@@ -57,6 +57,37 @@ The build also refuses to publish certain words, such as restroom labels and mai
 
 ### Visibility lists
 
-Buildings hide most of the campus. `assets/visibility` lists what can be seen from each square of ground, so the game draws only that. The lists fit one exact model. If the model changes, the build says so and the game draws everything: it looks right, but runs slower. See [publishing](PUBLISHING.md) for how to make new lists.
+Buildings hide most of the campus. `assets/visibility` lists what can be seen from each square of ground, so the game draws only that. The lists fit one exact model. If the model changes, the build says so and the game draws everything: it looks right, but runs slower. The [upstream documentation](upstream/README.md) describes the original pipeline.
 
 Signs are traced from the fonts on your computer, so a build on another system can differ slightly from the published one. That also counts as a changed model.
+
+## Multiplayer arena
+
+The arena reads the same plan coordinates and walking data as Passport. No extra campus model or networked game engine is required. The browser builds a camera and controls around a shared deterministic simulation.
+
+- `server/duel.js` applies six weapon profiles, player contacts, respawns and scores. `src/arena/rules.js` handles objectives, teams and win conditions. `practice.js` drives the same simulation locally with up to seven bots.
+- `spawns.js` validates sites against the campus collision map. Each room and round seeds its opening. For returns, a placement reserves its position before the next one is chosen, even when eight players return together. Ranking considers line of sight, opponents' facing and velocity, objectives and recent deaths.
+- Grenades share the bullet sweep and the 60 Hz clock. A radius of 0.55 plan units catches narrow obstacles. The solver reflects only the normal velocity, damps tangential motion, and advances the remaining fraction of the step. At tick 132 a blast samples line of sight at three body heights. Damage falls off with distance. Supply claims check the closest eligible grounded player and save a 22-second cooldown for that site.
+- `movement.js` runs at 60 fixed steps per second. It uses the model's approximate scale of 0.16 metres per unit and 9.81 m/s² gravity. Ground traction limits acceleration. Sliding retains momentum and applies friction. Swept projectile segments test walls and head and body volumes along the flight path. A third-person line of sight is checked from the shooter too. The collision model uses simplified cover shapes.
+- `server/rooms.js` validates commands, holds seats during a short interruption and assigns each round a fresh number. The browser sends controls and trigger edges. The server owns the clock, positions, ammo, damage and score. The Node and hosted transports are described in [publishing](PUBLISHING.md).
+- `predict.js` immediately simulates local controls, discards acknowledged inputs and replays the remainder on authoritative positions. It smooths small corrections against collision geometry. A separate playback clock blends recent opponent poses using velocity and measured arrival jitter. For a moving target, the server can consult up to 21 ticks (350 ms) of previous poses. Respawn and immunity boundaries limit the rewind.
+- `wire.js` compacts poses and discrete events for each receiver. `server/checkpoint.js` separately packs exact server state, including the current fuse on active grenades. The room filters six-second position marks by the receiving player's team before transmitting them. There is no live enemy tracking in a ping.
+- `play.js` binds mouse, keyboard, touch and the fixed-size HUD to the simulation. `display.js` gates phone play on landscape and requests fullscreen and orientation lock during a user gesture. Browsers can decline either API.
+
+### Lighting and materials
+
+The design draws on [Building Afterlight with Astra](https://developers.openai.com/blog/building-afterlight-with-astra). The campus has a fixed sun, so most diffuse illumination can be computed before a player loads the map.
+
+1. `daylight.py` passes a filtered copy of the real campus triangles and linear colours to `daylight.cpp`. The C++ baker builds a bounding volume hierarchy, then traces 48 directions from each of 732,160 sample positions. A shadow ray at the first hit determines how much light that surface can reflect from the sun.
+2. A volume stores indirect RGB and sky visibility separately. Horizontal filtering reduces noise near walls. The build caches the result by geometry and baker settings. With no working C++17 compiler the renderer falls back to uniform ambient lighting.
+3. `renderer.js` samples the volume in WebGL 2. A separate sun pass and a local moving shadow map let players cast shadows while the baked light stays fixed. Materials vary in roughness, window reflection and surface detail. Foliage instances follow the original planting. `models.js` builds posed human characters and weapon meshes.
+4. The two strongest nearby flashes from other players or grenade blasts briefly light facing surfaces. Samples from an overhead height texture estimate whether a wall blocks that light. The simulation uses the collision geometry independently to decide damage.
+5. In a 3D match, stand in shade and press **G** twice, or use **Bounced light** in the menu. Only the indirect surface colour changes. The sky term and direct sunlight stay fixed. The effect is a precomputed estimate of one diffuse bounce.
+
+Adaptive scaling keeps the canvas at the same CSS size. The Lite path renders a reduced mesh using a software depth buffer in WebAssembly and sprites generated from the same character and weapon models. Canvas provides a further fallback. These paths trade detail for compatibility.
+
+### Sound and effects
+
+The original Sound effects are packed into the game audio bank by `tools/pack-audio.py`. Playback uses Web Audio with distance, direction, obstruction, surface-dependent footsteps and short reflections estimated from nearby geometry. `effects.js` handles cosmetic tracers, bouncing casings and debris. `ordnance.js` shares a tumbling grenade, blast and debris geometry across the GPU and software renderers. Only server events confirm hits in online play.
+
+The current bank has 42 cues. Weapon profiles select separate shots, swaps and reload sequences. A local switch cancels scheduled reload audio. Player travel drives the footstep rhythm. Jump, slide, landing, nearby grenade impacts, and teammate pings each have their own cues. The mixer reserves foreground voices when several players fire at once.

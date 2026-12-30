@@ -2,7 +2,7 @@
 
 ## Implementation plan for a multiplayer browser FPS
 
-> Original proposal. The [current release](../README.md) supports full-campus 1v1 rooms with invites, respawns and rematches alongside both solo modes. Features beyond the current release remain proposals.
+> This document preserves the original proposal. The [playable release](../README.md) now supports rooms for two to eight friends, six competitive modes, six weapon types, local bots, first- and third-person cameras and both original solo modes. See [architecture](ARCHITECTURE.md) for the implementation and [publishing](PUBLISHING.md) for the current deployment. The estimates, menu designs and rules below are historical.
 
 Based on [Thapathali Campus Passport](https://github.com/baduneev/thapathali-campus-passport) at `70779fb`. This is a proposed design. The scope, gameplay values and estimates below are starting points for playtesting.
 

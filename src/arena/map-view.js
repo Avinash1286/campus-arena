@@ -3,11 +3,11 @@
 // Low-cost perspective view for browsers without WebGL. Extrude the same
 // collision shapes used for tagging. No model download or GPU required.
 function createMapView(canvas, world, walker) {
-  const g = canvas.getContext('2d', {alpha: false});
-  const solids = [...world.boxes, ...world.discs, ...world.floors].map(shape => {
+  const g = canvas.getContext('2d', {alpha:false,willReadFrequently:true});
+  const solids = [...world.boxes.slice(0,world.boxes.length-world.outline.length), ...world.discs, ...world.floors].map(shape => {
     const [x,z,w,d=w,c=1,s=0] = shape;
     const corner = (u,v) => [x+c*u-s*v, z+s*u+c*v];
-    const top = arenaBlockTop(walker, world, shape);
+    const top = ArenaMotion.arenaBlockTop(walker, world, shape);
     const points = shape.length === 3
       ? Array.from({length: 8}, (_, i) => corner(w*Math.cos(i*Math.PI/4), w*Math.sin(i*Math.PI/4)))
       : [corner(-w,-d), corner(w,-d), corner(w,d), corner(-w,d)];
@@ -17,10 +17,14 @@ function createMapView(canvas, world, walker) {
       building: shape.length === 6 && Math.min(w,d) >= 8, step: shape.length === 7};
   });
   let W,H,f,S,C,U,V,eye;
+  let pixelBudget=304000,cost=8,slow=0,fast=0;
 
-  function project(x,y,z) {
+  function project(x,y,z,out=[]) {
     const dx=x-eye.x, dz=z-eye.z, dy=y-eye.y, forward=dx*S-dz*C;
-    return [(C*dx+S*dz)*f, (forward*U-dy*V)*f, forward*V+dy*U];
+    out[0]=(C*dx+S*dz)*f;
+    out[1]=(forward*U-dy*V)*f;
+    out[2]=forward*V+dy*U;
+    return out;
   }
   // Clip polygons to the camera plane before perspective division.
   function face(color, vertices) {
@@ -55,7 +59,8 @@ function createMapView(canvas, world, walker) {
     const floor=g.createLinearGradient(0,horizon,0,horizon+H*.5);
     floor.addColorStop(0,'#95b7a2'); floor.addColorStop(1,'#587968');
     g.fillStyle=floor; g.fillRect(-W/2,horizon,W,H/2-horizon);
-    const floorPoint=(x,z)=>project(x, Math.min(.7,eye.y-1), z);
+    let plane=.7;
+    const floorPoint=(x,z)=>project(x, Math.min(plane,eye.y-1), z);
     const panel=(x,z,w,d,color)=>face(color,[floorPoint(x,z),floorPoint(x+w,z),
       floorPoint(x+w,z+d),floorPoint(x,z+d)]);
     for (let i=-6;i<=6;i++) {
@@ -67,6 +72,7 @@ function createMapView(canvas, world, walker) {
     }
     // Court paint follows the model's court dimensions.
     if (Math.hypot(eye.x-361,eye.z-446)>320) return;
+    plane=walker.floor([361,446]);
     const ring=(z,r,color)=>face(color,Array.from({length:40},(_,i)=>
       floorPoint(361+Math.cos(i*Math.PI/20)*r,z+Math.sin(i*Math.PI/20)*r)));
     panel(318,363,86,166,'#b85739');
@@ -118,88 +124,225 @@ function createMapView(canvas, world, walker) {
     }
     if (eye.y>top) face(step?'#e6d6b9':'#69948f',roof);
     if (block.hoop) {
+      const sign=block.z<446?1:-1,back=block.z+10*sign;
       const board=(w,y,h,color)=>face(color, [[-w,y],[w,y],[w,y+h],[-w,y+h]]
-        .map(([x,y])=>project(block.x+x,y,block.z)));
-      board(5,12,6.5,'#23434c'); board(4.6,12.4,5.7,'#fff2c0');
-      board(2.1,12.4,3.6,'#23434c'); board(1.7,12.4,3.2,'#fff2c0');
-      board(1.7,12.3,.65,'#ff703e');
+        .map(([x,y])=>project(block.x+x,y,back)));
+      const arm=(a,b,low,high)=>face('#5d7e8c',[project(block.x,low,a),project(block.x,high,b),
+        project(block.x,high+.55,b),project(block.x,low+.55,a)]);
+      arm(block.z,back,16.38,19.17);arm(block.z,back,20.45,25.68);
+      board(5.5,19,6.85,'#23434c');board(5.22,19.3,6.27,'#aec0c4');
+      board(1.9,20.28,3.02,'#fffaf0');board(1.66,20.52,2.54,'#aec0c4');
+      for (let j=0;j<12;j++) {
+        const rim=(r,t)=>project(block.x+r*Math.cos(t*Math.PI/6),20.2,back+sign*2+r*Math.sin(t*Math.PI/6));
+        face('#f16e43',[rim(1.53,j),rim(1.53,j+1),rim(1.3,j+1),rim(1.3,j)]);
+      }
     }
   }
 
-  function plate(x,y,w,h,r,color) {
-    g.beginPath(); g.roundRect(x,y,w,h,r); g.fillStyle=color; g.fill();
-  }
   function glow(x,y,r,color) {
     const light=g.createRadialGradient(x,y,0,x,y,r);
     light.addColorStop(0,'#fff'); light.addColorStop(.22,color); light.addColorStop(1,color+'00');
     g.fillStyle=light;g.fillRect(x-r,y-r,r*2,r*2);
   }
 
-  function robot(other,fx) {
-    const [x,y,d]=project(other.x,other.y-4,other.z);
-    if (d<=.45) return;
+  const atlas=new Image(),gear=new Image();
+  atlas.src='players.webp';gear.src='gear.webp';
+  let software,poseIndex=0;
+  const ready=Promise.all([atlas.decode(),gear.decode(),
+    createSoftwareView(walker).then(view=>{software=view;canvas.dataset.renderer=view?'depth':'canvas';})
+      .catch(error=>{canvas.dataset.renderer='canvas';console.warn('Using basic canvas view',error);})
+  ]);
+  // The atlas is baked from the full 3D models. Keep at most 72 tinted tiles
+  // so character animations cost a single draw per visible player, even on
+  // devices with no GPU context.
+  const cache=new Map();
+  function tile(col,row,tone) {
+    const key=col+':'+row+tone;
+    if(cache.has(key))return cache.get(key);
+    const tile=document.createElement('canvas'),size=tile.width=tile.height=192;
+    const ctx=tile.getContext('2d',{willReadFrequently:true});
+    ctx.drawImage(atlas,col*size,row*size,size,size,0,0,size,size);
+    const pixels=ctx.getImageData(0,0,size,size);
+    const paint=ModelSpace.hex(tone.slice(1)),a=pixels.data;
+    for(let j=0;j<a.length;j+=4) {
+      if(!a[j+3]) continue;
+      const f=(a[j]+a[j+2])*.5,lum=f-a[j+1];
+      if(lum<24 || Math.abs(a[j]-a[j+2])>59) continue;
+      const white=a[j+1]*.46;
+      for(let k=0;k<3;k++) a[j+k]=white+paint[k]*(f-white)*1.083;
+    }
+    let sprite;
+    if(software) sprite=software.pose(poseIndex++%72,pixels.data);
+    else {ctx.putImageData(pixels,0,0);sprite=tile;}
+    if (cache.size>71) cache.delete(cache.keys().next().value);
+    cache.set(key,sprite);
+    return sprite;
+  }
+  function rowOf(p,step) {
+    return p.slide?9:p.crouch>.48?7:!p.grounded?8:p.reload?10:
+      step?.weight>.21?1+Math.floor(step.total*3)%6:p.weapon?10+p.weapon:0;
+  }
+  function person(p,fx,i) {
+    const floor=p.y-10+3.25*p.crouch;
+    const [x,y,d]=project(p.x,floor+5.6,p.z);
+    if(d<=.45 || !atlas.naturalWidth) return;
+    const dx=p.x-eye.x,dz=p.z-eye.z;
+    const angle=p.yaw-Math.atan2(dx,-dz);
+    const direction=i===fx.id?0:(Math.round(angle*4/Math.PI)+16)%8;
+    const step=fx.steps[i];
+    const row=rowOf(p,step);
+    const swatch=tile(direction,row,fx.colors[i]);
+    let cx=x/d,cy=y/d,sx=f/d,sy=sx;
+    if(i===fx.id) {
+      // At steep angles the shoulder camera can be close to the torso.
+      // Anchor the boots when looking down and the eyes when looking up.
+      // Keep the atlas readable even if one end crosses the near plane.
+      const [,fy,fd]=project(p.x,floor,p.z),[,hy,hd]=project(p.x,p.y,p.z);
+      const body=row===7 || row===9 ? 6.75 : 10;
+      const far=Math.max(fd,hd),unit=f/far;
+      const height=Math.min(fd,hd)>.45 ? (fy/fd-hy/hd)/body : unit*1.25;
+      sy=Math.min(unit*1.25,Math.max(unit*.72,height));
+      sx=Math.sqrt(unit*sy);
+      cx=x/far;
+      cy=fd>=hd ? fy/fd-5.6*sy : hy/hd+(body-5.6)*sy;
+    }
+    if(software) {
+      const landing=step?.land||0;
+      software.figure(swatch,W/2+cx-6.68*sx,H/2+cy-(6.68-landing)*sy,
+        sx*13.36,sy*(13.36-landing),d,p.protection);
+      return;
+    }
     g.save();
-    g.translate(x/d,y/d);g.scale(f/d,f/d);
-    const stride=Math.min(1,Math.hypot(other.vx,other.vz)/22)*Math.sin(fx.now*.016);
-    const orange=fx.hit>.3?'#fffddc':'#ff6b23', dark='#15283b', light='#fff1bf';
-    g.fillStyle='#102a3355'; g.beginPath();g.ellipse(0,5.9,3,.55,0,0,7);g.fill();
-    if (other.protection) {
-      g.beginPath();g.ellipse(0,0,4.4,7,0,0,7);
-      g.fillStyle='#46edff44';g.fill();g.strokeStyle='#ccffff';g.lineWidth=.18;g.stroke();
+    g.translate(cx,cy);
+    g.scale(sx,sy);
+    g.fillStyle='#102a3359';
+    g.beginPath();g.ellipse(.35,5.62,2.39,.42,0,0,Math.PI*2);g.fill();
+    if (p.protection) {
+      g.beginPath();g.ellipse(0,0,3.6,6.4,0,0,Math.PI*2);
+      g.fillStyle='#46edff24';g.fill();g.strokeStyle='#aeffff';g.lineWidth=.137;g.stroke();
     }
-    for (const s of [-1,1]) {
-      const foot=s*(1+.36*stride),lift=Math.max(0,s*stride);
-      plate(foot-.7,1,1.4,5-lift,.33,dark);
-      plate(foot-.6,2,1.2,2.4-lift,.25,orange);
-      plate(foot-.7,5.35-lift,1.4,.37,.08,light);
-      plate(2*s-.62,-2.25,1.24,3.65+s*stride,.47,dark);
-      plate(2*s-.82,-2.52,1.64,1.88,.48,orange);
-    }
-    plate(-1.62,-2.65,3.24,4.85,.7,dark);
-    plate(-1.57,-2.48,3.14,3.45,.55,orange);
-    plate(-.82,-1.65,1.64,.48,.14,light);
-    plate(-1.89,-6,3.78,3.58,1.25,dark);
-    plate(-1.72,-5.85,3.44,3.21,1.1,orange);
-    plate(-1.48,-5.05,2.96,1.64,.69,dark);
-    for(const s of [-1,1]) plate(s*.65-.2,-4.7,.4,.87,.2,'#cdffff');
-    if (fx.enemyFire>0) glow(-2,-.4,fx.enemyFire*4,'#ff9034');
+    g.drawImage(swatch,-6.68,-6.68+(step?.land||0),13.36,13.36-(step?.land||0));
     g.restore();
+    spark(p,fx,i);
+  }
+  function occluded(x,y,z) {
+    const dx=x-eye.x,dy=y-eye.y,dz=z-eye.z,r=Math.hypot(dx,dy,dz);
+    return ArenaMotion.trace(walker,world,eye,[dx/r,dy/r,dz/r],r)<r-.33;
+  }
+  const corners=[[],[],[],[]];
+  function solidPanel(item,points,tint) {
+    for(let i=0;i<4;i++) {
+      const p=points[i];
+      project(item.x+p[0],item.y+p[1],item.z+p[2],corners[i]);
+    }
+    if(software?.panel) {
+      const [a,b,c,d]=corners;
+      software.panel(a[0],a[1],a[2],b[0],b[1],b[2],c[0],c[1],c[2],d[0],d[1],d[2],tint.rgba);
+    } else face(tint.css,corners);
+  }
+  function meshes(fx,queue) {
+    if(typeof eachEffectMesh==='undefined')return;
+    eachEffectMesh(fx,(item,mesh,height,radius,range)=>{
+      const [x,y,d]=project(item.x,item.y+height,item.z);
+      if(d< -radius || d>range*fx.zoom ||
+         Math.abs(x)>(d+radius)*W/2+radius*f || Math.abs(y)>(d+radius)*H/2+radius*f)return;
+      if(!software?.panel && occluded(item.x,item.y+height,item.z))return;
+      if(queue) {
+        const dx=item.x-eye.x,dz=item.z-eye.z;
+        queue.push({dist:dx*dx+dz*dz,item,mesh});
+      } else mesh.draw(item,eye.x,eye.y,eye.z,fx,solidPanel);
+    });
+  }
+  function spark(p,fx,i) {
+    const shot=fx.now-(fx.flashes[i]??-2000);
+    if (shot<78) {
+      const tip=ArenaPose.character(p,fx,i).tip;
+      const [tx,ty,tz]=project(...tip);
+      if (tz>.45 && !occluded(...tip)) glow(tx/tz,ty/tz,(1-shot/78)*1.7*f/tz,'#ff9532');
+    }
   }
 
-  function blaster(me,fx) {
+  function first(me,fx) {
+    if(!gear.naturalWidth) return;
+    const scale=Math.min(1,W/H)*H/520;
+    const swing=ArenaPose.animate(me,fx,fx.id);
+    const aim=me.ads,hip=1-aim;
+    const pose=aim>.62?1:swing.handling>.64?2:fx.fire>.54?3:0;
+    const sprint=fx.steps[fx.id]?.sprint||0;
+    const x=(fx.bob*7-70*fx.swayX-8*fx.kick-36*sprint)*hip;
+    const y=(fx.bob*4+49*fx.swayY-8*fx.kick*(pose===3?.1:1)+fx.land*45+31*sprint)*hip;
     g.save();
-    const recoil=fx.fire||0, reload=Math.sin(Math.PI*me.reload/45);
-    const scale=Math.min(W/800,H/550);
-    const run=Math.min(1, Math.hypot(me.vx,me.vz)/26);
-    g.translate(0,H/2); g.scale(scale,scale);
-    g.translate(122+run*5*Math.sin(fx.now*.01),-124+66*reload+run*4*Math.sin(fx.now*.02));
-    g.rotate(.49+.16*recoil+.45*reload);
-    g.translate(12*recoil,0);
-    const dark='#0b212e', accent=me.ammo?'#c6fa56':'#ff9c4b';
-    plate(74,24,126,93,12,dark);
-    plate(0,-24,136,48,11,dark);
-    plate(11,-23,8,46,2,accent);
-    plate(28,-33,138,64,11,'#50a692');
-    plate(49,-50,194,108,17,dark);
-    plate(55,-46,169,81,13,'#cfdfd0');
-    plate(66,-44,105,10,3,'#faffdf');
-    plate(85,-62,71,24,5,dark);
-    plate(96,-58,48,6,3,accent);
-    plate(79,-24,120,42,8,'#22404e');
-    for(let i=0;i<5;i++) plate(88+17*i,-16,10,25,2,i<me.ammo/4?accent:dark);
-    plate(172,-39,53,77,10,'#38625f');
-    plate(183,-31,40,60,8,dark);
-    if(recoil>0) glow(0,0,68*recoil,'#c6ff46');
+    g.scale(scale,scale);
+    g.translate(x+24*swing.dip,y+swing.swap*138+69*swing.dip);
+    g.rotate((.022*fx.bob+.171*sprint-.119*fx.swayX)*hip-.024*fx.kick+.106*swing.dip);
+    if(pose===0) g.translate(-132*aim,-83*aim);
+    g.drawImage(gear,936*pose,416*me.weapon,936,416,-348,-104,936,416);
     g.restore();
+    if(fx.fire && aim<.58) {
+      const rig=ArenaPose.first(me,fx,W/H),[x,y,z]=rig.tip;
+      glow(x*rig.focal[0]*W*.5/z,-y*rig.focal[1]*H*.5/z,H*.091*fx.fire,'#ff8c22');
+    }
+  }
+  function particles(fx) {
+    for(const b of fx.debris) {
+      if (b.age<=0) continue;
+      const [x,y,d]=project(b.x,b.y,b.z);
+      if (d<.54 || d>190 || Math.abs(x/d)>W/2 || Math.abs(y/d)>H/2) continue;
+      const k=1-b.age/b.life,caseShot=b.kind==='case'||b.kind==='shell';
+      if (occluded(b.x,b.y,b.z)) continue;
+      g.save();
+      g.translate(x/d,y/d);g.rotate(b.angle);g.globalAlpha=k;
+      const scale=Math.max(1.25,f/d*.107);
+      if(b.kind==='dust') {
+        g.fillStyle='#ffeed44d';g.beginPath();g.arc(0,0,scale*(1+b.age*28),0,Math.PI*2);g.fill();
+      } else if (caseShot) {
+        g.fillStyle=b.kind==='case'?'#ce954d':'#a63222';g.fillRect(-scale,-.45*scale,scale*2,scale);
+        g.fillStyle='#ffde76';g.fillRect(-scale,-.45*scale,scale*2,scale*.33);
+      } else {
+        g.fillStyle=b.kind==='tag'?'#abffff':'#ffd262';g.fillRect(-scale,-scale*.4,scale*2,scale*.8);
+      }
+      g.restore();
+    }
   }
 
-  function draw(me,other,fx) {
-    const k=Math.min(1,1100/canvas.clientWidth,760/canvas.clientHeight);
+  function draw(self,players,fx) {
+    const started=performance.now();
+    const k=Math.min(1,1024/canvas.clientWidth,600/canvas.clientHeight,
+      Math.sqrt(pixelBudget/Math.max(1,canvas.clientWidth*canvas.clientHeight)));
     W=Math.max(1,Math.round(canvas.clientWidth*k)); H=Math.max(1,Math.round(canvas.clientHeight*k));
     if (canvas.width!==W || canvas.height!==H) { canvas.width=W; canvas.height=H; }
-    eye=me; f=H*.675*Math.min(1,Math.max(.62,W/H));
+    const me=fx.view;
+    eye=me; f=fx.zoom*H*.675*Math.min(1,Math.max(.62,W/H));
     S=Math.sin(me.yaw); C=Math.cos(me.yaw); U=Math.sin(me.pitch); V=Math.cos(me.pitch);
     g.setTransform(1,0,0,1,W/2,H/2);
+    if(software) {
+      software.begin(me,W,H,f,S,C,U,V);
+      for(const [i,p] of players.entries()) {
+        if(!p || p.respawn || p.away || (p.x-eye.x)**2+(p.z-eye.z)**2>165*165)continue;
+        const direction=(Math.round((p.yaw-2.04)*4/Math.PI)+16)%8;
+        const profile=tile(direction,rowOf(p,fx.steps[i]),fx.colors[i]);
+        const ground=walker.floor([p.x,p.z]);
+        software.shadow(profile,p.x,ground,p.z,Math.min(0,ground-(p.y-10+3.25*p.crouch))*14.37);
+      }
+      if(software.panel)meshes(fx);
+      const active=(p,i)=>p && !p.respawn && !p.away && (i!==fx.id || (fx.third && me.distance>=6));
+      for(const [i,p] of players.entries())if(active(p,i))person(p,fx,i);
+      software.show(g);
+      // A cached older WASM module can still use the canvas painter.
+      if(!software.panel)meshes(fx);
+      for(const [i,p] of players.entries())if(active(p,i))spark(p,fx,i);
+    } else basic(players,fx,me);
+    particles(fx);
+    if (self.hp>0 && (!fx.third || me.distance<6) && !(self.weapon===3 && self.ads>.88)) first(self,fx);
+    // Change the internal drawing buffer only. HUD and input coordinates
+    // stay at native CSS size while a slower browser finds a stable budget.
+    cost+=.10*(Math.min(60,performance.now()-started)-cost);
+    slow=cost>12.5?slow+1:Math.max(0,slow-1);
+    fast=cost<6.4?fast+1:0;
+    if(slow>=12) {pixelBudget=Math.max(121000,pixelBudget*.76);slow=fast=0;}
+    if(fast>=300) {pixelBudget=Math.min(590000,pixelBudget*1.18);slow=fast=0;}
+  }
+  function basic(players,fx,me) {
     ground();
     const visible=[];
     for (const b of solids) {
@@ -212,15 +355,18 @@ function createMapView(canvas, world, walker) {
       b.dist=du*du+dv*dv;
       visible.push(b);
     }
-    visible.sort((a,b)=>b.dist-a.dist);
-    let rival=other && other.hp>0 && !other.respawn && (other.x-me.x)*S-(other.z-me.z)*C<440;
-    const dist=rival ? (other.x-me.x)**2+(other.z-me.z)**2 : 0;
-    for (const block of visible) {
-      if (rival && block.dist<dist) {robot(other,fx);rival=false;}
-      prism(block);
+    for (const [i,p] of players.entries()) {
+      if (!p || p.respawn || p.away || (i===fx.id && (!fx.third || me.distance<6))) continue;
+      const dx=p.x-me.x,dz=p.z-me.z;
+      if (dx*S-dz*C<440) visible.push({dist:dx*dx+dz*dz,player:p,i});
     }
-    if (rival) robot(other,fx);
-    if (me.hp>0) blaster(me,fx);
+    meshes(fx,visible);
+    visible.sort((a,b)=>b.dist-a.dist);
+    for (const b of visible) {
+      if (b.player) person(b.player,fx,b.i);
+      else if (b.mesh) b.mesh.draw(b.item,me.x,me.y,me.z,fx,solidPanel);
+      else prism(b);
+    }
   }
-  return {draw, dispose() { solids.length=0; }};
+  return {draw,ready,dispose(){solids.length=0;cache.clear();software=null;}};
 }

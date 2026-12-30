@@ -1,0 +1,239 @@
+'use strict';
+
+// Run the distributable Worker and client assets together. An in-memory SQLite
+// database stands in for D1. Only loopback is used. Set CHROMIUM to override
+// the browser path. To save test captures, set ARENA_CAPTURES to a directory.
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {DatabaseSync}=require('node:sqlite');
+const {once}=require('node:events');
+const {setTimeout:delay}=require('node:timers/promises');
+const {chromium}=require('playwright-core');
+const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
+const dist=path.resolve(__dirname,'../dist');
+const capture=process.env.ARENA_CAPTURES;
+async function shot(p,name) {
+  if(capture) {
+    fs.mkdirSync(capture,{recursive:true});
+    await p.screenshot({path:path.join(capture,name+'.png')});
+  }
+}
+async function service(t) {
+  const worker=(await import('../dist/server/index.js')).default;
+  const db=new DatabaseSync(':memory:');
+  const journal=JSON.parse(fs.readFileSync(path.join(dist,'drizzle/meta/_journal.json')));
+  for(const {tag} of journal.entries)db.exec(fs.readFileSync(path.join(dist,'drizzle',tag+'.sql'),'utf8'));
+  let origin,sequence=0;
+  const errors=[],requests=[],client=path.join(dist,'client');
+  const types={'.html':'text/html; charset=utf-8','.js':'text/javascript','.css':'text/css','.svg':'image/svg+xml',
+    '.webp':'image/webp','.jpg':'image/jpeg','.json':'application/json','.txt':'text/plain',
+    '.webmanifest':'application/manifest+json','.mp3':'audio/mpeg','.wasm':'application/wasm'};
+  const env={
+    ASSETS:{fetch(request) {
+      const pathname=new URL(request.url).pathname;
+      const file=path.join(client,pathname,pathname.endsWith('/')?'index.html':'');
+      if (!file.startsWith(client+path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile())
+        return new Response(null,{status:404});
+      return new Response(fs.readFileSync(file),{headers:{'Content-Type':types[path.extname(file)]||'application/octet-stream'}});
+    }},
+    DB:{prepare(sql) {
+      const statement=db.prepare(sql);
+      return {bind:(...args)=>({
+        async first(){const row=statement.get(...args);await delay(3);return row;},
+        async run(){const meta=statement.run(...args);await delay(2);return {meta};}
+      })};
+    }}
+  };
+  const pending=new Set();
+  const ctx={waitUntil(task){pending.add(task);task.finally(()=>pending.delete(task));}};
+  const server=http.createServer(async(req,res)=>{
+    try {
+      const parts=[];for await(const c of req)parts.push(c);
+      const request=new Request(origin+req.url,{method:req.method,headers:req.headers,body:parts.length?Buffer.concat(parts):undefined});
+      const api=req.url==='/api/duel';
+      const n=sequence++;
+      if(api)await delay(32+(n*17)%22);
+      const response=await worker.fetch(request,env,ctx);
+      const body=Buffer.from(await response.arrayBuffer());
+      if(api) {
+        requests.push({status:response.status,size:body.length});
+        await delay(31+(n*23)%32);
+      }
+      res.writeHead(response.status,Object.fromEntries(response.headers.entries()));
+      res.end(body);
+    } catch(e) {
+      if(e.code!=='ECONNRESET')errors.push(e.message);
+      res.writeHead(500).end();
+    }
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  origin='http://127.0.0.1:'+server.address().port;
+  const browser=await chromium.launch({
+    executablePath:process.env.CHROMIUM || (fs.existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),
+    chromiumSandbox:true,headless:true,
+    args:['--disable-3d-apis','--disable-background-timer-throttling','--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows','--autoplay-policy=no-user-gesture-required']
+  });
+  t.after(async()=>{
+    await browser.close();await new Promise(r=>server.close(r));
+    await Promise.all(pending);db.close();
+  });
+  async function open(width=1120,height=700,mobile=false) {
+    const p=await browser.newPage({viewport:{width,height},hasTouch:mobile,isMobile:mobile,
+      permissions:['clipboard-read','clipboard-write']});
+    p.setDefaultTimeout(25000);
+    p.on('pageerror',e=>{if(errors.length<4)errors.push(e.stack.slice(0,500));});
+    p.on('websocket',()=>errors.push('Worker client tried a socket'));
+    await p.addInitScript(()=>{
+      window.shifts=[];
+      new PerformanceObserver(records=>{
+        for(const r of records.getEntries())if(!r.hadRecentInput)window.shifts.push(
+          [r.value,Math.round(r.startTime),r.sources.map(x=>[x.node?.id||x.node?.parentElement?.id||x.node?.nodeName,
+            x.previousRect.x,x.previousRect.y,x.currentRect.x,x.currentRect.y])]);
+      }).observe({type:'layout-shift',buffered:true});
+    });
+    return p;
+  }
+  return {errors,open,requests,origin,rooms:()=>db.prepare('SELECT COUNT(*) AS n FROM duel_rooms').get().n};
+}
+const ready=p=>p.waitForSelector('#ready:enabled');
+const match=p=>p.waitForFunction(()=>document.querySelector('#game').dataset.phase==='play' && !document.querySelector('#banner').textContent);
+const signal=p=>p.waitForFunction(()=>document.querySelector('#scoreB').textContent==='1' && document.querySelector('#hp').textContent==='0');
+const value=(p,id)=>p.textContent('#'+id);
+const leave=async p=>{await p.click('#menu');await p.click('#exit');};
+const zeroShifts=async p=>assert.deepEqual(await p.evaluate(()=>window.shifts),[]);
+
+test('full mobile and desktop match, permissions, rejoin, scoring, shield and explicit leave',async t=>{
+  const app=await service(t);
+  const a=await app.open(),b=await app.open(390,844,true);
+  await a.goto(app.origin);
+  assert.equal(await a.locator('html').getAttribute('data-transport'),'http');
+  await a.fill('#nick','Mint');await a.selectOption('#capacity','2');
+  await a.click('#enter');await ready(a);
+  const link=await a.inputValue('#shareLink');
+  await a.click('#copy');
+  assert.equal(await a.evaluate(()=>navigator.clipboard.readText()),link);
+  await b.goto(link);await b.waitForSelector('#rotate:visible');
+  assert.equal(await b.inputValue('#joinCode'),new URL(link).hash.slice(6));
+  await b.setViewportSize({width:844,height:390});
+  await b.fill('#nick','Sky');await b.tap('#enter');await ready(b);
+  await a.getByText('Sky',{exact:true}).waitFor();
+  assert.equal(await b.evaluate(()=>!!document.fullscreenElement),true);
+  await b.evaluate(()=>document.exitFullscreen());await b.waitForSelector('#rotate:visible');
+  await b.tap('#expand');await b.waitForSelector('#rotate',{state:'hidden'});
+  await shot(a,'duel-lobby');
+  await Promise.all([a.click('#ready'),b.tap('#ready')]);
+  await Promise.all([match(a),match(b)]);
+  await shot(b,'landscape');
+  assert.equal(await b.getAttribute('#scene canvas','data-renderer'),'depth');
+  await a.keyboard.down('f');
+  await signal(b);await a.keyboard.up('f');
+  await a.waitForFunction(()=>document.querySelector('#scoreA').textContent==='1');
+  await b.waitForFunction(()=>document.querySelector('#hp').textContent==='100');
+  await a.keyboard.press('v');await a.keyboard.press('6');
+  await a.waitForFunction(()=>document.querySelector('#charge').textContent==='Bison');
+  assert.equal(await value(a,'view'),'3P');
+  await b.tap('#view');await b.tap('#nextGun');
+  await b.waitForFunction(()=>document.querySelector('#charge').textContent==='Swift');
+  await zeroShifts(a);await zeroShifts(b);
+  await b.context().setOffline(true);
+  await b.waitForFunction(()=>document.querySelector('#status').textContent.includes('Reconnecting'));
+  await b.context().setOffline(false);
+  await b.waitForFunction(()=>!document.querySelector('#game').hidden && document.querySelector('#scoreB').textContent==='1');
+  await Promise.all([match(a),match(b)]);
+  assert.equal(await value(a,'scoreA'),'1');
+  await leave(b);await a.waitForSelector('#lobby:visible');
+  await a.click('#leave');await delay(360);
+  assert.equal(app.rooms(),0);
+  assert.deepEqual(app.errors,[]);
+});
+
+test('eight browser guests share team state, a ninth is rejected and all can leave',async t=>{
+  const app=await service(t);
+  const group=await Promise.all(Array.from({length:8},()=>app.open(824,460)));
+  const host=group[0];
+  await host.goto(app.origin);await host.fill('#nick','Host');
+  await host.selectOption('#format','teams');await host.click('#enter');await ready(host);
+  const invite=await host.inputValue('#shareLink');
+  await Promise.all(group.slice(1).map(async(p,index)=>{
+    await p.goto(invite);await p.fill('#nick','Guest '+(index+1));await p.click('#enter');await ready(p);
+  }));
+  await host.waitForFunction(()=>document.querySelectorAll('#seats>div:not(.open)').length===8);
+  const extra=await app.open();
+  await extra.goto(invite);await extra.click('#enter');
+  await extra.waitForSelector('#error:visible');
+  assert.match(await value(extra,'error'),/full/i);await extra.close();
+  await Promise.all(group.map(p=>p.click('#ready')));
+  await Promise.all(group.map(match));
+  const green=await Promise.all(group.map(p=>value(p,'playerName')));
+  assert.equal(green.filter(t=>t==='Lime').length,4);
+  assert.equal(green.filter(t=>t==='Ember').length,4);
+  // Staggered teams face downfield. Aim across to the nearest visible
+  // opposing lane using a normal drag, with no changes to simulation state.
+  const response=await host.waitForResponse(r=>r.url()===app.origin+'/api/duel' && r.status()===200);
+  const packet=(await response.json()).messages.find(m=>m.type==='state');
+  const [me,...others]=require('../src/arena/wire').expand(packet).match.players;
+  const target=others.filter(p=>p.team!==me.team).sort((a,b)=>Math.abs(a.x-me.x)-Math.abs(b.x-me.x))[0];
+  const distance=Math.hypot(target.x-me.x,target.z-me.z);
+  const yaw=Math.atan2(target.x-me.x,me.z-target.z)-me.yaw;
+  const pitch=Math.atan2(target.y-3-me.y,distance)-me.pitch;
+  await host.locator('#game').evaluate((game,{yaw,pitch})=>{
+    const scale=Math.min(innerWidth,innerHeight)/3;
+    const pointer=(type,dx,dy)=>game.dispatchEvent(new PointerEvent(type,{
+      pointerType:'touch',pointerId:18,button:0,bubbles:true,clientX:400+dx,clientY:218+dy}));
+    pointer('pointerdown',0,0);
+    pointer('pointermove',yaw*scale,-pitch*scale);
+    pointer('pointerup',yaw*scale,-pitch*scale);
+  },{yaw,pitch});
+  await host.keyboard.down('f');
+  await host.waitForFunction(()=>document.getElementById('scoreA').textContent==='1');
+  await host.keyboard.up('f');
+  await Promise.all(group.map((p,i)=>p.waitForFunction(id=>document.getElementById(id).textContent==='1',
+    green[i]==='Lime'?'scoreA':'scoreB')));
+  await host.keyboard.down('Tab');
+  assert.equal(await host.locator('#table>div').count(),9);
+  await shot(host,'team-eight');
+  await host.keyboard.up('Tab');
+  await Promise.all(group.map(zeroShifts));
+  await Promise.all(group.map(p=>p.click('#menu')));
+  // Keep opponents on both teams while six leave concurrently. The room
+  // returns to its lobby as soon as the last opponent leaves, so the final
+  // player leaves via the lobby control, just as in a two-player match.
+  const rival=group[green.findIndex(name=>name!==green[0])];
+  await Promise.all(group.filter(p=>p!==host && p!==rival).map(p=>p.click('#exit')));
+  await rival.click('#exit');
+  await host.waitForSelector('#lobby:visible');
+  await host.click('#leave');
+  await delay(620);
+  assert.equal(app.rooms(),0);
+  assert.ok(app.requests.every(v=>v.status===200));
+  assert.deepEqual(app.errors,[]);
+});
+
+test('landscape gate and edge-to-edge fallback work without browser fullscreen support',async t=>{
+  const app=await service(t);
+  const phone=await app.open(360,780,true);
+  await phone.addInitScript(()=>{
+    Object.defineProperty(document,'fullscreenEnabled',{value:false});
+    Object.defineProperty(window,'WebAssembly',{value:undefined});
+  });
+  await phone.goto(app.origin);
+  assert.equal(await phone.locator('#rotate').isVisible(),true);
+  await phone.setViewportSize({width:780,height:360});
+  await phone.tap('#practice');await ready(phone);
+  await phone.selectOption('#botCount','7');await phone.tap('#ready');await match(phone);
+  assert.equal(await phone.getAttribute('#scene canvas','data-renderer'),'canvas');
+  const size=await phone.locator('#game').boundingBox();
+  assert.deepEqual(size,{x:0,y:0,width:780,height:360});
+  await phone.setViewportSize({width:360,height:780});
+  await phone.waitForSelector('#rotate:visible');
+  assert.ok(await phone.locator('#game').evaluate(g=>g.inert));
+  await phone.setViewportSize({width:780,height:360});
+  await phone.waitForSelector('#rotate',{state:'hidden'});
+  await match(phone);
+  await phone.tap('#fire');
+  await phone.waitForFunction(()=>+document.getElementById('mag').textContent<24);
+  await phone.tap('#aim');await phone.tap('#jump');await phone.tap('#duck');
+  await leave(phone);
+  assert.deepEqual(app.errors,[]);
+});

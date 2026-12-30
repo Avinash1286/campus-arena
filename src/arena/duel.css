@@ -1,128 +1,315 @@
-[hidden] { display: none !important }
-:root { --orange: #ff9f68; --glass: #06191dee }
-button, input, select { font: inherit; color: inherit; border: 0; background: none; border-radius: 0 }
-button, select { cursor: pointer }
-button, .field { min-height: clamp(48px,6.5vh,62px); padding: 0 20px; border: 1px solid #aecdc753; background: #0b2326; display: flex; align-items: center; gap: 14px; font-size: 17px; font-weight: 700 }
-button:hover { background: #184142 }
-button:disabled { opacity: .63; cursor: default }
-button.primary { color: #10211c; background: var(--lime); border-color: transparent }
-button.primary:hover:not(:disabled) { background: #dcff92 }
-button.quiet { border: 0; background: transparent; min-height: 44px; font-size: 15px; color: var(--muted); justify-content: center }
-button.quiet:hover { color: var(--lime) }
-.actions { display: grid; gap: 10px; grid-template-columns: minmax(0,1fr); width: clamp(275px,26vw,360px) }
-.actions svg { width: 21px; height: 21px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round }
-.field { min-height: 46px; background: #03121588; font-weight: normal; color: var(--muted) }
-.field:focus-within { border-color: var(--lime) }
-input { color: white; outline: none; min-width: 0; flex: 1; font-size: 16px }
-input::placeholder { color: var(--muted) }
-nav { margin-top: 22px; display: flex; align-items: center; gap: 16px; color: var(--muted); font-size: 15px; width: max-content }
-nav a:hover { color: white; text-decoration: underline }
-nav i { width: 1px; height: 14px; background: var(--line) }
-footer .graphics { font-size: 14px }
-select { font-weight: bold; background: #0b2326; color: white; padding: 9px 4px; margin-left: 6px }
-#lobby { max-width: 400px; width: 38%; min-width: 320px }
-#lobby .actions { width: 100%; gap: 14px }
-h2 { text-transform: uppercase; font: italic 900 clamp(36px,4.2vw,72px)/1 Arial,sans-serif; letter-spacing: -.05em; margin: 0 0 24px; color: var(--lime) }
-.invite, .seats>div { display: flex; align-items: center; justify-content: space-between; gap: 8px }
-.invite { padding: 14px 16px; background: #0e2c2e; border: 1px solid var(--line); text-align: left }
-.invite small, .seats b, #game small { display: block; color: var(--muted); font: bold 12px var(--mono); letter-spacing: .07em; text-transform: uppercase }
-#code { display: block; font: bold clamp(20px,2vw,26px) var(--mono); letter-spacing: .07em; padding-top: 4px }
-#copy { padding: 0; gap: 7px; color: var(--lime) }
-#shareLink { padding: 10px; background: #103238; border: 1px solid var(--lime) }
-.seats>div { min-height: 50px; border-bottom: 1px solid var(--line); font-weight: bold }
-.seats span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
-.seats b { flex: none }
-.seats span::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 12px; background: var(--lime); transform: skew(-14deg) }
-#rival::before { background: var(--orange) }
-.seats b[data-ready="true"] { color: var(--lime) }
-.hint { margin: 0; line-height: 1.5; font-size: 15px; color: var(--muted); text-wrap: pretty }
-#scope { font-size: 14px }
-#error { color: var(--orange) }
-#ready, #resume, #exit { justify-content: center }
-#game { position: fixed; inset: 0; z-index: 5; background: #07181b; touch-action: none; user-select: none; -webkit-user-select: none; cursor: crosshair; color: white; overflow: hidden }
-body.playing { overflow: hidden; overscroll-behavior: none }
-#game * { touch-action: none; -webkit-touch-callout: none }
-#game>div { pointer-events: none }
-#scene, #scene canvas, #wash, .panel { position: absolute; inset: 0; width: 100%; height: 100% }
-#wash { box-shadow: inset 0 0 15vmin 5vmin #ee3519a8; opacity: 0 }
-#duelScore { position: absolute; top: max(16px,env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); display: flex; align-items: center; background: var(--glass); font-size: 14px }
-#duelScore>div { display: flex; align-items: center; gap: 15px; padding: 8px 16px; width: clamp(110px,17vw,200px); justify-content: space-between }
-#duelScore>div:nth-child(2) { background: #031113; width: auto; flex-direction: column; gap: 2px }
-#duelScore span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: bold }
-#duelScore b, #shield b, #ammo b { font: 900 27px var(--mono) }
-#scoreA, #hp { color: var(--lime) }
-#scoreB { color: var(--orange) }
-#game small { white-space: nowrap; font-size: 11px }
-#cross { position: absolute; left: 50%; top: 50%; color: white; filter: drop-shadow(0 1px 1px #001516) }
-#cross::before, #cross::after, #hit::before, #hit::after { content: ""; position: absolute; width: 2px; height: 6px; background: currentColor; left: -1px; top: -11px; box-shadow: 0 16px currentColor }
-#cross::after, #hit::after { transform-origin: center 11px; transform: rotate(90deg) }
-#hit { transform: rotate(45deg) scale(1.7); color: var(--lime); opacity: 0 }
-#banner, #hint { position: absolute; left: 50%; transform: translateX(-50%); text-align: center; text-shadow: 0 2px 6px #000b }
-#banner { font-size: clamp(26px,5vw,65px); font-weight: 900; font-style: italic; text-transform: uppercase; bottom: 57%; width: 90% }
-#hint { bottom: 18%; background: var(--glass); padding: 8px 12px; font-weight: bold; font-size: 14px; max-width: 55% }
-#hint:empty { display: none }
-#ammo, #shield { position: absolute; bottom: max(22px,env(safe-area-inset-bottom)); background: var(--glass); padding: 11px 16px; border: 1px solid var(--line); display: block }
-#shield { left: max(22px,env(safe-area-inset-left)) }
-#ammo { right: max(22px,env(safe-area-inset-right)); text-align: right; min-width: 98px }
-#ammo span { color: var(--muted); font: bold 14px var(--mono) }
-progress { display: inline-block; margin: 0 0 4px 12px; height: 10px; width: 100px; accent-color: var(--lime); background: #2c4d4d; border: none }
-progress::-webkit-progress-bar { background: #2c4d4d }
-progress::-webkit-progress-value { background: var(--lime) }
-#menu { position: absolute; right: max(15px,env(safe-area-inset-right)); top: max(16px,env(safe-area-inset-top)); background: var(--glass); width: 44px; min-height: 44px; padding: 0; justify-content: center }
-#game .panel { background: #031114b8; display: grid; align-content: center; justify-items: center; cursor: auto; pointer-events: auto }
-.panel .actions { background: var(--glass); padding: clamp(16px,4vw,32px); width: min(400px,92vw); text-align: center; border: 1px solid var(--line) }
-.panel h2 { margin-bottom: 4px; font-size: 36px }
-.panel .hint { margin-bottom: 12px }
-#pad, #fire { display: none }
-@media (max-width: 900px) {
-  #lobby { min-width: min(335px,100%) }
-  body.inRoom .sky { width: 58% }
+/* The game is a fixed viewport. HUD elements keep a constant footprint while
+   text, weapon state, connection labels and scores change. */
+#game { --rim:max(20px,env(safe-area-inset-left)); --edge:max(20px,env(safe-area-inset-right));
+  --top:max(18px,env(safe-area-inset-top)); --bottom:max(20px,env(safe-area-inset-bottom));
+  position:fixed; inset:0; z-index:5; background:#0b171d; touch-action:none; user-select:none;
+  -webkit-user-select:none; cursor:crosshair; color:white; overflow:hidden; outline:none; font-variant-numeric:tabular-nums }
+body.playing { overflow:hidden; overscroll-behavior:none }
+body.playing>main,body.playing>footer,body.playing>header { visibility:hidden }
+#game * { touch-action:none; -webkit-touch-callout:none }
+#game>div,#radar { pointer-events:none }
+#game button,#game #table { pointer-events:auto }
+#scene,#scene canvas,#wash,.panel,#scopeMask { position:absolute; inset:0; width:100%; height:100% }
+#scene canvas { display:block; object-fit:fill }
+#wash { box-shadow:inset 0 0 15vmin 6vmin #f6371fbb; opacity:0 }
+#scopeMask { background:radial-gradient(circle closest-side,transparent 76%,#04090e55 86%,#010305ee 89%); opacity:0 }
+#scopeMask::before,#scopeMask::after { content:""; position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:85vmin; height:1px; background:linear-gradient(to right,#050b10 45%,transparent 45% 55%,#050b10 55%) }
+#scopeMask::after { transform:translate(-50%,-50%) rotate(90deg) }
+#radar,#ping { position:absolute; width:clamp(100px,10.8vw,164px); height:auto; aspect-ratio:1; top:var(--top); left:var(--rim) }
+#ping { display:block; border:0; border-radius:50%; background:transparent; padding:0; color:#7feaff }
+#ping svg { position:absolute; right:0; top:0; width:28px; height:28px; padding:4px;
+  border-radius:50%; border:1px solid currentColor; background:var(--glass) }
+#ping:active svg,#ping:focus-visible svg { color:white; background:#176073 }
+#compass { position:absolute; pointer-events:none; left:50%; transform:translateX(-50%);
+  top:calc(var(--top) + 97px); width:clamp(200px,18vw,250px); height:auto;
+  background:linear-gradient(90deg,transparent,#06161ac9 15% 85%,transparent) }
+#game:has(#objective[hidden]) #compass { top:calc(var(--top) + 68px) }
+#net { position:absolute; left:var(--rim); top:calc(var(--top) + clamp(100px,10.8vw,164px) + 7px);
+  width:clamp(100px,10.8vw,164px); height:23px; text-align:center; text-shadow:0 1px 3px #000; color:#f3fff7;
+  font:700 12px/23px var(--mono) }
+#duelScore { position:absolute; top:var(--top); left:50%; transform:translateX(-50%); display:flex; align-items:center;
+  font-size:14px; text-shadow:0 1px 2px #0014 }
+#duelScore>div { display:flex; align-items:center; gap:14px; height:46px;
+  padding:0 14px; width:clamp(118px,16vw,196px); justify-content:space-between;
+  background:linear-gradient(to right,#071518c8,#071518f5); border-left:3px solid var(--lime) }
+#duelScore>div:last-child { background:linear-gradient(to left,#071518c8,#071518f5);
+  border:0; border-right:3px solid var(--orange) }
+#game #scores { width:100px; height:64px; border:0; background:#051014; display:flex; flex-direction:column; gap:4px }
+#duelScore span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:700 }
+#duelScore b,#shield b,#ammo b { font:900 27px/1 var(--mono) }
+#game #duelScore small { font-size:10px; color:#d3e3df }
+#scoreA,#hp { color:var(--lime) }
+#scoreB { color:var(--orange) }
+#feed { position:absolute; top:calc(var(--top) + 70px); right:var(--edge); display:flex; align-items:end; flex-direction:column; gap:5px }
+#feed span { display:block; background:#051017c7; padding:7px 10px; font-size:13px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:100% }
+#feed strong { font-weight:bold }
+#feed i { font:italic 12px var(--mono); padding:0 9px; color:#f5c9a3 }
+#cross { position:absolute; width:4px; height:4px; margin:-2px; border-radius:50%; left:50%; top:50%; background:white; color:#fff; filter:drop-shadow(0 1px 1px #001516) }
+#cross::before,#cross::after,#hit::before,#hit::after { content:""; position:absolute; width:2px; height:6px; background:currentColor; left:1px; top:-11px; box-shadow:0 20px currentColor }
+#cross::after,#hit::after { transform-origin:center 13px; transform:rotate(90deg) }
+#hit { width:4px; height:4px; transform:rotate(45deg) scale(1.55); color:var(--lime); opacity:0 }
+#hit.critical { color:#ffb543; transform:rotate(45deg) scale(1.87) }
+#wedge { width:150px; height:150px; position:absolute; left:calc(50% - 75px); top:calc(50% - 75px); border-radius:50%;
+  border-top:5px solid #ff633e; border-left:5px solid transparent; border-right:5px solid transparent; opacity:0 }
+#banner,#hint { position:absolute; left:50%; transform:translateX(-50%); text-align:center; text-shadow:0 2px 6px #000b }
+#banner { font-size:clamp(25px,4.5vw,58px); font-weight:900; font-style:italic; text-transform:uppercase; bottom:57%; width:90%; line-height:1.1 }
+#hint { bottom:max(18%,100px); background:var(--glass); padding:8px 12px; font-weight:bold; font-size:14px; width:max-content; max-width:54% }
+#hint:empty { visibility:hidden }
+#ammo,#shield { position:absolute; bottom:var(--bottom); background:var(--glass); padding:11px 16px;
+  height:70px; border:1px solid var(--line); display:block }
+#shield { left:var(--rim); width:204px }
+#game #shield small,#game #ammo small { margin-bottom:4px }
+#ammo { right:var(--edge); text-align:right; width:154px }
+#toss { position:absolute; bottom:var(--bottom); right:calc(var(--edge) + 161px); width:56px; height:70px;
+  padding:0; display:grid; place-items:center; color:#ffe8ae; background:var(--glass) }
+#toss svg { width:26px; height:26px }
+#fragLeft { position:absolute; bottom:4px; right:6px; color:white; font:bold 14px/1 var(--mono) }
+#toss[data-empty=true] { color:#a0aeae; background:#071518a8 }
+#toss[data-empty=true] b { color:#c1cbc9 }
+#toss:active { background:#423727; border-color:#ffc451 }
+@media (pointer:fine) and (min-width:701px) {
+  #toss::after,#ping::after { position:absolute; width:17px; height:17px; border:1px solid #c0e1dc61;
+    background:#11282a; color:white; text-align:center; font:bold 12px/17px var(--mono) }
+  #toss::after { content:'T'; top:2px; left:2px }
+  #ping::after { content:'Z'; right:-22px; top:4px }
+  #toss svg { margin-top:5px }
+  #game:not(.picking) #guns { max-width:calc(100vw - var(--rim) - var(--edge) - 448px) }
+  #guns button { min-width:0 }
 }
-@media (max-width: 800px) and (orientation: portrait) {
-  .actions { order: 4; width: min(355px, 100%); margin: auto }
-  nav { order: 5; justify-self: center }
-  .sky { margin: 2vh auto; width: min(82vw,50vh) }
-  body.inRoom .sky { display: none }
-  #lobby { width: 100%; margin: auto }
-  footer { gap: 10px; font-size: 13px; padding: 12px 0 }
-  footer .graphics { font-size: 0 }
-  select { font-size: 14px; margin: 0 }
-  .keys { text-align: left }
-  header { padding: 12px 0 }
+#ammo span { color:var(--muted); font:bold 15px var(--mono) }
+#ammo::after { content:''; position:absolute; bottom:0; left:0; width:100%; height:3px;
+  transform:scaleX(var(--cycle,0)); transform-origin:right; background:var(--lime); pointer-events:none }
+progress { display:inline-block; margin:0 0 4px 12px; height:10px; width:105px; accent-color:var(--lime);
+  background:#2c4d4d; border:0 }
+progress::-webkit-progress-bar { background:#2c4d4d }
+progress::-webkit-progress-value { background:var(--lime) }
+#guns { position:absolute; bottom:var(--bottom); left:50%; transform:translateX(-50%); display:flex; gap:5px; height:64px }
+#guns button { display:flex; flex-direction:column; color:#b9c8cb; gap:2px; background:#06171ccd;
+  width:clamp(70px,7vw,108px); border:0; border-bottom:3px solid #536563; padding:4px; height:100%; font:700 11px var(--mono) }
+#guns button[aria-pressed=true] { color:var(--lime); background:#0f251bf5; border-color:var(--lime) }
+#guns svg { width:88%; height:30px; fill:currentColor; stroke:none }
+#menu,#view { position:absolute; top:var(--top); right:var(--edge); background:var(--glass); width:44px; height:44px;
+  padding:0; justify-content:center; font:700 16px var(--mono) }
+#view { right:calc(var(--edge) + 52px) }
+#game .panel .actions, #game .panel .actions * { touch-action:pan-y }
+#game .panel { background:#031114b5; display:grid; align-content:center; justify-items:center; cursor:auto; pointer-events:auto; z-index:6 }
+.panel .actions { background:var(--glass); padding:clamp(16px,4vw,32px); width:min(440px,92vw); text-align:center;
+  border:1px solid var(--line); overflow:auto; max-height:92svh; touch-action:pan-y }
+.panel h2 { margin-bottom:4px; font-size:36px }
+.panel .hint { margin-bottom:12px }
+.setting { display:flex; gap:12px; align-items:center; height:42px }
+.setting label { width:82px; text-align:left; flex-shrink:0 }
+#sensitivity,#loudness { accent-color:var(--lime); flex:1; min-width:50px; touch-action:pan-y }
+#bounce { justify-content:space-between; height:40px; font-size:14px }
+#bounceValue { font:700 14px var(--mono); text-transform:uppercase }
+#bounce[aria-pressed=true] span { color:var(--lime) }
+#sensValue,#volumeValue { width:4em; font:14px var(--mono) }
+#table { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:#05171af5; width:min(480px,92vw);
+  border:1px solid var(--line); padding:clamp(10px,3vw,24px); z-index:4; display:grid; max-height:92svh; gap:2px }
+#table>div { display:grid; grid-template-columns:28px 1fr 65px 58px; gap:6px; padding:9px 6px; border-bottom:1px solid var(--line);
+  font:700 15px var(--mono); text-align:center }
+#table>div:first-child { text-transform:uppercase; font-size:12px; color:var(--muted) }
+#table span { text-align:left; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#table .mine { color:var(--lime); background:#c6fa5612 }
+#game .mobile,#pad { display:none }
+@media (max-width:900px) {
+  #guns { height:56px }
+  #guns button { width:min(61px,calc((100vw - 365px)/6)); font-size:10px }
+  #guns svg { width:100% }
+  #shield { width:159px }
+  progress { width:62px }
+  #ammo { width:123px }
+  #toss { right:calc(var(--edge) + 130px); width:50px }
+  #game:not(.picking) #guns { max-width:calc(100vw - var(--rim) - var(--edge) - 376px) }
 }
-@media (orientation: landscape) and (max-height: 550px) {
-  h1 { font-size: 13vh }
-  nav { margin-top: 10px; font-size: 13px }
-  #entry { gap: 6px; width: 240px }
-  #entry button, .field { font-size: 15px; min-height: 40px }
-  .graphics select { padding: 4px }
-  .sky { width: min(60%,116vh) }
-  body.inRoom header, body.inRoom footer, body.inRoom .sky, #lobby .location { display: none }
-  body.inRoom { grid-template-rows: 1fr }
-  #lobby { width: 100%; max-width: 650px; margin: auto }
-  #lobby .actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 16px }
-  #lobby h2 { margin-bottom: 8px; font-size: 28px; text-align: center }
-  #lobby .invite, .seats { width: 46% }
-  #lobby .invite { padding: 9px }
-  #lobby #copy { font-size: 13px }
-  .hint { font-size: 14px }
-  #ready { width: 46%; min-height: 44px }
-  .seats>div { min-height: 37px }
-  .panel h2 { font-size: 25px }
-  .panel .actions { padding: 14px }
+@media (max-width:740px) {
+  #game { --rim:max(10px,env(safe-area-inset-left)); --edge:max(10px,env(safe-area-inset-right)); --top:max(12px,env(safe-area-inset-top)); --bottom:max(10px,env(safe-area-inset-bottom)) }
+  #duelScore>div { width:40px; justify-content:center; padding:4px 7px; height:38px }
+  #duelScore span { display:none }
+  #duelScore b { font-size:22px }
+  #game #scores { width:72px; height:52px }
+  #game #duelScore small { font-size:9px }
+  #menu,#view { width:40px; height:40px }
+  #view { top:calc(var(--top) + 46px); right:var(--edge) }
+  #radar,#ping { width:72px }
+  #ping svg { width:22px; height:22px; padding:2px }
+  #net { width:76px; font-size:11px; top:calc(var(--top) + 72px) }
+  #feed { top:calc(var(--top) + 126px) }
+  #feed span { font-size:11px; max-width:56vw; padding:5px 7px }
+  #feed i { font-size:10px; padding:0 4px }
+  #guns { display:none }
 }
-@media (max-width: 660px) {
-  #duelScore>div { width: 52px; justify-content: center; padding: 4px 8px }
-  #duelScore span { display: none }
-  #duelScore b { font-size: 20px }
+@media (pointer:coarse),(max-width:700px) {
+  #game .mobile,#game #pad { position:absolute; display:grid; place-items:center; border:2px solid #f3ffff99;
+    border-radius:50%; background:#06151c8c; pointer-events:auto; padding:0; width:48px; height:48px }
+  #game #pad { bottom:max(92px,17svh); left:calc(var(--rim) + 3%); width:clamp(94px,23vmin,140px); height:auto; aspect-ratio:1 }
+  #pad i { width:41%; aspect-ratio:1; background:#edfff7bf; border-radius:50% }
+  #game #fire { bottom:max(96px,18svh); right:calc(var(--edge) + 4%); width:clamp(76px,19vmin,110px); height:auto;
+    aspect-ratio:1; background:#163430a8; text-transform:uppercase; font:700 16px var(--mono) }
+  #game #jump { right:calc(var(--edge) + 3%); bottom:calc(max(96px,18svh) + clamp(76px,19vmin,110px) + 10px) }
+  #game #aim { right:calc(var(--edge) + 4% + clamp(76px,19vmin,110px)); bottom:calc(max(96px,18svh) + 60px) }
+  #game #duck { right:calc(var(--edge) + 4% + clamp(76px,19vmin,110px) + 5px); bottom:max(90px,17svh) }
+  #game #nextGun { right:calc(var(--edge) + 128px); bottom:var(--bottom) }
+  #game #toss { right:calc(var(--edge) + 4% + clamp(76px,19vmin,110px) - 16px);
+    bottom:calc(max(96px,18svh) + 116px); width:48px; height:48px; border-radius:50%;
+    background:#1d211ab8; border:2px solid #ffe6b0c9 }
+  #game #toss[data-empty=true] { border-color:#bac9c780; background:#06151c80 }
+  #game #toss:active { background:#624927 }
+  #toss svg { margin:0 4px 4px 0; width:23px; height:23px }
+  #fragLeft { right:1px; bottom:0; background:#071518; border-radius:50%;
+    width:17px; font-size:12px; line-height:17px }
+  #game .mobile[aria-pressed=true] { color:var(--lime); border-color:var(--lime) }
+  #guns { display:none }
+  #game #ammo,#shield { padding:7px 11px; height:56px; width:118px }
+  #shield { width:134px }
+  #game #ammo b,#shield b { font-size:21px }
+  #game #ammo small,#game #shield small { font-size:10px }
+  progress { width:56px }
+  #hint { font-size:12px; bottom:max(77px,11svh); max-width:40%; padding:5px 9px }
 }
-@media (pointer:coarse), (max-width: 660px) {
-  #fire, #game #pad { position: absolute; display: grid; place-items: center; border: 2px solid #fff9; border-radius: 50%; background: #07181b70; pointer-events: auto }
-  #pad { bottom: max(84px,18vh); left: max(5%,env(safe-area-inset-left)); width: clamp(90px,22vmin,132px); aspect-ratio: 1 }
-  #pad i { width: 42%; aspect-ratio: 1; background: #edfff7bf; border-radius: 50% }
-  #game #fire { bottom: max(85px,20vh); right: max(6%,env(safe-area-inset-right)); width: clamp(72px,18vmin,104px); padding: 0; aspect-ratio: 1; background: #163430ab; text-transform: uppercase; font: bold 16px var(--mono) }
-  #game #ammo, #shield { bottom: max(10px,env(safe-area-inset-bottom)); padding: 6px 12px }
-  #game #ammo b, #shield b { font-size: 20px }
-  #bar { width: 54px }
-  #hint { font-size: 12px; bottom: 23%; max-width: 43% }
+@media (max-height:520px) {
+  #game { --top:max(9px,env(safe-area-inset-top)); --bottom:max(8px,env(safe-area-inset-bottom)) }
+  #radar,#ping { width:82px }
+  #ping svg { width:22px; height:22px; padding:2px }
+  #compass { top:calc(var(--top) + 69px); width:184px }
+  #game:has(#objective[hidden]) #compass { top:calc(var(--top) + 47px) }
+  #net { width:82px; top:calc(var(--top) + 82px) }
+  #game #scores { height:45px }
+  #game #scores b { font-size:20px }
+  #duelScore>div { height:36px }
+  #feed { top:calc(var(--top) + 50px) }
+  #feed span { font-size:11px; padding:4px 7px }
+  .panel .actions { padding:14px; gap:6px }
+  .panel .hint { margin-bottom:1px }
+  .panel h2 { font-size:28px }
+  #table>div { padding:4px; font-size:13px }
+}
+@media (max-height:520px) and ((pointer:coarse) or (max-width:700px)) {
+  #game #pad { bottom:calc(var(--bottom) + 66px); width:100px }
+  #game #fire { bottom:calc(var(--bottom) + 72px); width:76px }
+  #game #jump { bottom:calc(var(--bottom) + 159px) }
+  #game #duck { bottom:calc(var(--bottom) + 65px) }
+  #game #aim { bottom:calc(var(--bottom) + 123px) }
+  #game #toss { bottom:calc(var(--bottom) + 179px) }
+}
+
+#hp { display:inline-block; width:3ch }
+#hint { width:min(378px,54vw); height:35px; display:grid; align-items:center; padding:4px 8px }
+#banner { display:grid; min-height:1.2em; align-content:center }
+@media (orientation:landscape) and ((pointer:coarse) or (max-width:700px)) {
+  #game { --rim:max(10px,env(safe-area-inset-left)); --edge:max(10px,env(safe-area-inset-right)) }
+  #hint { width:min(255px,39vw); max-width:unset; font-size:11px; line-height:1.25; height:36px; bottom:38px }
+  #game #menu,#game #view { width:44px; height:44px }
+  #duelScore>div { height:34px; font-size:12px; gap:6px; padding:0 8px }
+  #duelScore b { font-size:20px }
+  #game #scores { width:80px }
+  #game #feed { max-height:50px; top:calc(var(--top) + 48px); overflow:hidden }
+  #game #feed span { flex:none; max-width:100% }
+  #game #feed span:nth-last-child(n+3) { display:none }
+  #game #shield { width:133px }
+  #game #pad { width:clamp(80px,26vmin,113px) }
+  #game #ammo, #game #shield { height:54px }
+  #game .panel .actions { max-height:96dvh; touch-action:pan-y }
+  #game #sensitivity { width:112px }
+}
+@media (orientation:landscape) and ((pointer:coarse) or (max-width:700px)) and (max-height:365px) {
+  #game #radar,#game #ping,#net { width:62px }
+  #ping svg { width:20px; height:20px }
+  #compass { width:176px }
+  #game #net { top:calc(var(--top) + 62px) }
+  #game #pad { bottom:calc(var(--bottom) + 62px) }
+  #game #fire { bottom:calc(var(--bottom) + 62px); width:64px }
+  #game #jump { bottom:calc(var(--bottom) + 134px) }
+  #game #duck { bottom:calc(var(--bottom) + 62px) }
+  #game #aim { bottom:calc(var(--bottom) + 116px) }
+  #game #toss { bottom:calc(var(--bottom) + 168px); width:44px; height:44px }
+  #game #feed { top:calc(var(--top) + 45px); max-height:min(23px,calc(100svh - var(--top) - var(--bottom) - 258px)) }
+  #game #feed span { padding:3px 6px; line-height:11px }
+  #game #feed span:not(:last-child) { display:none }
+  #game #table>div { font-size:11px; padding:3px }
+  #hint { bottom:max(15px,var(--bottom)); max-width:calc(100vw - var(--rim) - var(--edge) - 332px); left:calc(50% - 21px) }
+  .panel .setting { height:31px }
+  .panel .hint { font-size:13px }
+  .panel .actions { padding:10px; gap:5px }
+}
+
+#markers { position:absolute; top:0; left:0; width:100%; height:100%; pointer-events:none }
+#objective { position:absolute; left:50%; transform:translateX(-50%); top:calc(var(--top) + 70px);
+  width:244px; text-align:center; font:bold 13px/24px var(--mono); background:#061b21bf; color:#f3f8e4 }
+#game.ember #scoreA { color:var(--orange) }
+#game.ember #scoreB { color:var(--lime) }
+#game.ember #duelScore>div:first-child { border-color:var(--orange) }
+#game.ember #duelScore>div:last-child { border-color:var(--lime) }
+#table.team>div { grid-template-columns:24px minmax(0,1fr) 46px 46px 46px }
+@media (max-height:520px) {
+  #objective { top:calc(var(--top) + 47px); font:bold 11px/20px var(--mono); width:192px }
+  #table.team>div { grid-template-columns:24px minmax(0,1fr) 42px 42px 42px }
+}
+@media (max-width:740px) {
+  #objective { font-size:10px; width:180px }
+}
+
+/* Stable boxes even when the longest name leaves the feed or the leader
+   changes. Only the text and progress fills are allowed to change. */
+#game #feed { width:min(32vw,calc(50vw - var(--edge) - 126px)); height:112px }
+#duelScore>div span { flex:1; min-width:0 }
+#enemyName { text-align:right }
+#duelScore>div b { width:2ch; text-align:center }
+#mag { display:inline-block; width:2ch; text-align:right }
+#maxMag { display:inline-block; width:4ch; white-space:pre; text-align:right }
+#banner { height:1.22em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+@media (max-width:740px) {
+  #game #feed { width:50vw }
+}
+@media (orientation:landscape) and ((pointer:coarse) or (max-width:740px)) {
+  #game #feed { width:min(28vw,calc(50vw - var(--edge) - 100px)) }
+  #game #view { top:var(--top); right:calc(var(--edge) + 48px) }
+}
+@media (orientation:landscape) and (pointer:coarse) and (min-height:521px) {
+  #game #feed { top:calc(var(--top) + 70px) }
+}
+
+#game #guns small { display:none }
+#game.picking #guns { display:grid; inset:0; width:auto; height:auto; transform:none;
+  place-content:center; grid-template-columns:repeat(3,min(26vw,162px)); gap:7px;
+  padding:var(--top) var(--edge) var(--bottom) var(--rim); background:#041114c9; z-index:5; pointer-events:auto }
+#game.picking #guns button { width:100%; height:clamp(70px,30svh,112px); gap:5px;
+  font-size:14px; background:#0f272d; border:1px solid #d3ebe12b; color:white }
+#game.picking #guns button[aria-pressed=true] { border:2px solid var(--lime); color:var(--lime); background:#243c28 }
+#game.picking #guns svg { width:86%; height:clamp(24px,9svh,46px) }
+#game.picking #guns small { display:block; font-size:11px; color:#d7e6e1 }
+
+#diagnostics { display:block; text-align:center; white-space:nowrap; height:24px;
+  font:600 12px/24px var(--mono); color:#b5cece; font-variant-numeric:tabular-nums }
+@media (max-height:365px),(max-width:430px) {
+  #diagnostics { font-size:10px; height:18px; line-height:18px }
+}
+
+/* Keep all settings and the exit action inside a short landscape viewport,
+   including the manual fullscreen retry on phones that denied the request. */
+@media (orientation:landscape) and (max-height:540px) and (min-width:470px) {
+  #game #overlay { padding:var(--top) var(--edge) var(--bottom) var(--rim) }
+  #game #overlay .actions {
+    width:min(100%,672px); max-height:calc(100dvh - var(--top) - var(--bottom));
+    padding:10px 12px; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px 12px;
+    grid-template-areas:"heading heading" "info info" "resume full" "look volume" "camera exit" "bounce bounce"
+  }
+  #overlay #headline { grid-area:heading; margin:0; font-size:26px }
+  #overlay #detail { grid-area:info; margin:0 0 3px; font-size:13px; line-height:1.2 }
+  #overlay #fullscreen { grid-area:full }
+  #overlay #resume { grid-area:resume }
+  #overlay #fullscreen[hidden]+#resume { grid-column:1/-1 }
+  #overlay .aimSetting { grid-area:look }
+  #overlay .audioSetting { grid-area:volume }
+  #overlay .cameraTools { grid-area:camera }
+  #overlay .sessionTools { grid-area:exit }
+  #overlay #bounce { grid-area:bounce; padding:0 11px }
+  #overlay .actions button { height:clamp(34px,12dvh,46px); font-size:14px; justify-content:center }
+  #overlay .secondary { gap:6px }
+  #overlay .secondary button { min-width:0; padding:0 3px }
+  #overlay .setting { gap:6px; height:clamp(32px,11dvh,40px) }
+  #overlay .setting label { font-size:13px; width:66px }
+  #overlay .setting output { font-size:12px; width:4ch }
+  #overlay .setting input { width:0; min-width:32px; height:30px; margin:0 }
+  #overlay #bounce { justify-content:space-between }
 }

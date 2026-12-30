@@ -1,8 +1,8 @@
 {
   "name": "campus-arena",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
-  "description": "Campus Arena multiplayer pulse-tag duels, free roam and Campus Passport",
+  "description": "Campus Arena · 2–8 player matches, offline bots, free roam and Campus Passport",
   "engines": {
     "node": ">=22.13"
   },
@@ -11,17 +11,24 @@
     "build:arena": "node tools/python.js build.py arena",
     "start": "node tools/serve-arena.js",
     "start:passport": "node tools/serve.js",
-    "test": "node tools/python.js tools/check_files.py && node --test tests/serve-arena.test.js tests/arena.test.js && npm run test:duel && node tests/walker.test.js",
+    "test": "node tools/python.js tools/check_files.py && node --test tests/serve-arena.test.js tests/arena.test.js tests/raster.test.js && npm run test:duel && node tests/walker.test.js",
     "test:walk": "node tests/walk.test.js",
     "test:game": "node tests/game.test.js local",
     "lan": "node tools/serve-arena.js --lan",
-    "test:duel": "node --test tests/duel.test.js tests/multiplayer.test.js tests/cloud-worker.test.js",
+    "test:duel": "node --test tests/duel.test.js tests/multiplayer.test.js tests/cloud-worker.test.js tests/objectives.test.js tests/physics.test.js tests/transport.test.js tests/input-order.test.js tests/prediction.test.js tests/hitreg.test.js tests/bots.test.js tests/terrain.test.js tests/stream.test.js tests/invites.test.js tests/rounds.test.js tests/jitter.test.js tests/loadout.test.js tests/markers.test.js tests/timing.test.js tests/display.test.js tests/hosted-modes.test.js tests/asymmetric.test.js tests/pose.test.js tests/checkpoint.test.js tests/lite-view.test.js tests/starters.test.js tests/spawns.test.js tests/pings.test.js tests/throw-command.test.js tests/supplies.test.js tests/grenades.test.js tests/ordnance.test.js tests/supply-view.test.js tests/court.test.js",
+    "test:arena:browser": "npm run build:site && node --test --test-concurrency=1 tests/arena-browser.test.js tests/touch.test.js tests/audio.test.js tests/keyboard.test.js tests/loadout-browser.test.js tests/tactics-browser.test.js",
+    "test:arena:webgl": "node --test tests/webgl.test.js",
+    "art:loadout": "blender --background --factory-startup --python-exit-code 1 --python tools/render-loadout.py",
+    "art:arena": "node tools/render-gear.js",
+    "bench:arena": "node tools/bench-arena.js",
     "build:site": "node tools/build-site.js"
   },
   "dependencies": {
     "ws": "^8.23.4"
   },
   "devDependencies": {
-    "esbuild": "^0.28.2"
+    "assemblyscript": "^0.28.21",
+    "esbuild": "^0.28.2",
+    "playwright-core": "^1.62.1"
   }
 }

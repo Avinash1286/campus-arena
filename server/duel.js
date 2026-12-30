@@ -1,175 +1,472 @@
 'use strict';
-const {makeWalker} = require('../src/walk/core.js');
-const {stepMove, arenaBlockTop, TICK_RATE} = require('../src/arena/movement.js');
 
-const ROUND = 180 * TICK_RATE, GOAL = 5, CAPACITY = 20;
-const COOLDOWN = TICK_RATE / 5, RELOAD = 1.5 * TICK_RATE;
-const RESPAWN = 3 * TICK_RATE, PROTECTION = 2 * TICK_RATE;
-
-// Distances along the horizontal projection of the pulse, from entry to exit.
-// The same test handles round avatars, discs and oriented box footprints.
-function interval(ray, [x, z, w, d, c, s]) {
-  const u = x - ray.x, v = z - ray.z;
-  if (d === undefined) {
-    const across = u * ray.dz - v * ray.dx;
-    if (Math.abs(across) > w) return null;
-    const along = u * ray.dx + v * ray.dz;
-    const span = Math.sqrt(w * w - across * across);
-    return [along - span, along + span];
-  }
-  let near = -Infinity, far = Infinity;
-  for (const [offset, slope, half] of [
-    [u * c + v * s, ray.dx * c + ray.dz * s, w],
-    [v * c - u * s, ray.dz * c - ray.dx * s, d]
-  ]) {
-    if (Math.abs(slope) < 1e-9) {
-      if (Math.abs(offset) > half) return null;
-    } else {
-      const a = (offset - half) / slope, b = (offset + half) / slope;
-      near = Math.max(near, Math.min(a, b));
-      far = Math.min(far, Math.max(a, b));
-      if (near > far) return null;
+// The same rules run in Node, the Worker and offline practice. In an online
+// match only the server can apply hits, change weapons or award a point.
+const ArenaGame = (() => {
+  const node=typeof module!=='undefined';
+  const spawning=node ? require('../src/arena/spawns.js') : ArenaSpawns;
+  const rules=node ? require('../src/arena/rules.js') : ArenaRules;
+  const motion=node ? require('../src/arena/movement.js') : ArenaMotion;
+  const walkerFactory=node ? require('../src/walk/core.js').makeWalker : makeWalker;
+  const {stepMove,feet,trace,intersect,camera,direction,pointAt,TICK_RATE,clamp,GRAVITY}=motion;
+  const GOAL=rules.find().goal, ROUND=180*TICK_RATE, RESPAWN=3*TICK_RATE, PROTECT=2*TICK_RATE;
+  // The pose a player actually saw includes interpolation delay in addition
+  // to both network legs. Limit rewind to 350 ms even on a stalled link.
+  const REWIND=Math.round(.35*TICK_RATE), MAX_PLAYERS=8, MAX_TRAVEL=1400;
+  const WEAPONS=[
+    {name:'Kestrel',kind:'Carbine',key:'carbine',mag:24,damage:21,critical:25,interval:7,reload:86,range:420,
+     speed:2380,spread:.0045,zoom:1.4,kick:1,pellets:1},
+    {name:'Swift',kind:'SMG',key:'compact',mag:32,damage:17,critical:23,interval:4,reload:69,range:145,
+     speed:1950,spread:.018,zoom:1.2,kick:.62,pellets:1},
+    {name:'Breaker',kind:'Pump',key:'scatter',mag:6,damage:14,critical:17,interval:49,reload:122,range:70,
+     speed:1720,spread:.085,zoom:1.18,kick:2.5,pellets:10},
+    {name:'Lynx',kind:'Marksman',key:'scout',mag:8,damage:74,critical:112,interval:42,reload:112,range:900,
+     speed:3140,spread:.015,zoom:3.2,kick:2.1,pellets:1},
+    {name:'Finch',kind:'Pistol',key:'sidearm',mag:12,damage:33,critical:50,interval:13,reload:58,range:160,
+     speed:1960,spread:.009,zoom:1.3,kick:.91,pellets:1},
+    {name:'Bison',kind:'LMG',key:'heavy',mag:65,damage:18,critical:26,interval:6,reload:186,range:520,
+     speed:2610,spread:.012,zoom:1.47,kick:1.09,pellets:1}
+  ];
+  const layouts=new WeakMap();
+  function layout(world) {
+    if (layouts.has(world)) return layouts.get(world);
+    const walker=walkerFactory(world);
+    const [cx, , cz]=world.places?.find(p=>p.name==='Basketball court')?.anchor || [361,0,447];
+    const pads=[[0,40],[0,-40],[40,0],[-40,0],[32,24],[-32,-24],[32,-24],[-32,24],
+      [54,58],[-40,61],[-39,-62],[54,-58],[0,66],[0,-66],[58,0],[-42,0],
+      [65,33],[-38,-34],[36,-65],[32,65]].map(([x,z])=>[cx+x,cz+z]);
+    const valid=pads.filter(([x,z],i)=>i<8 || walker.clear([x,z])>1);
+    const split=valid.length;
+    for (const [x,z] of [[0,47],[20,52],[-22,52],[34,46]]) {
+      for (const sign of [1,-1]) valid.push([cx+x,cz+sign*z]);
     }
-  }
-  return [near, far];
-}
-
-function connects(p, target, world, blocks) {
-  const ray = {x: p.x, z: p.z, dx: Math.sin(p.yaw), dz: -Math.cos(p.yaw)};
-  const hit = interval(ray, [target.x, target.z, world.radius]);
-  if (!hit) return false;
-  // Clip the horizontal interval to the robot's feet and helmet.
-  const rise = Math.tan(p.pitch);
-  const low = target.y - world.eye - p.y, high = target.y + 2 - p.y;
-  let start = Math.max(0, hit[0]), end = hit[1];
-  if (Math.abs(rise) < 1e-9) {
-    if (low > 0 || high < 0) return false;
-  } else {
-    start = Math.max(start, (rise > 0 ? low : high) / rise);
-    end = Math.min(end, (rise > 0 ? high : low) / rise);
-  }
-  if (start > end) return false;
-  // Reject distant scenery before doing exact intersections. Solids extend
-  // down to ground, so test the lowest point while inside each remaining one.
-  const x = p.x + ray.dx * start, z = p.z + ray.dz * start;
-  const left = Math.min(x, p.x), right = Math.max(x, p.x);
-  const back = Math.min(z, p.z), front = Math.max(z, p.z);
-  for (const block of blocks) {
-    if (block.right < left || block.left > right || block.front < back || block.back > front) continue;
-    const span = interval(ray, block.shape);
-    if (!span) continue;
-    const a = Math.max(0, span[0]), b = Math.min(start, span[1]);
-    if (a <= b && p.y + rise * (rise >= 0 ? a : b) <= block.top) return false;
-  }
-  return true;
-}
-
-function pulse(p, input) {
-  if (p.protection) p.protection--;
-  if (p.cooldown) p.cooldown--;
-  if (p.reload && --p.reload === 0) p.ammo = CAPACITY;
-  if (input?.reload === true && p.ammo < CAPACITY && !p.reload) p.reload = RELOAD;
-  if (input?.fire !== true || p.cooldown || p.reload || !p.ammo) return false;
-  p.shots++;
-  p.protection = 0;
-  p.cooldown = COOLDOWN;
-  if (--p.ammo === 0) p.reload = RELOAD;
-  return true;
-}
-
-// All rooms on the same immutable map can share its spatial index.
-const layouts = new WeakMap();
-function layout(world) {
-  if (layouts.has(world)) return layouts.get(world);
-  const walker = makeWalker(world);
-  const blocks = [...world.boxes, ...world.discs, ...world.floors].map(shape => {
-    const [x, z, w, d = w, c = 1, s = 0] = shape;
-    const dx = Math.abs(w * c) + Math.abs(d * s), dz = Math.abs(w * s) + Math.abs(d * c);
-    return {shape, top: arenaBlockTop(walker, world, shape),
-      left: x - dx, right: x + dx, back: z - dz, front: z + dz};
-  });
-  const [cx, , cz] = world.places?.find(p => p.name === 'Basketball court')?.anchor || [361, 0, 447];
-  const pads = [[0,40],[32,24],[40,0],[32,-24],[0,-40],[-32,-24],[-40,0],[-32,24]]
-    .map(([dx, dz]) => [cx + dx, cz + dz]);
-  const map = {walker, blocks, pads, cx, cz};
-  layouts.set(world, map);
-  return map;
-}
-
-// Only the server may supply a checkpoint, never a browser snapshot.
-function createDuel(world, saved) {
-  const {walker, blocks, pads, cx, cz} = layout(world);
-  const pad = saved ? [...saved.pad] : [0, 4];
-  function spawn(i, old) {
-    const [x, z] = pads[pad[i]];
-    return {
-      x, z, y: walker.floor([x, z]) + world.eye, yaw: Math.atan2(cx - x, z - cz),
-      pitch: 0, vx: 0, vz: 0, hp: 100, ammo: CAPACITY, cooldown: 0, reload: 0,
-      respawn: 0, protection: old ? PROTECTION : 0,
-      score: old?.score ?? 0, shots: old?.shots ?? 0, hits: old?.hits ?? 0
-    };
-  }
-  const players = saved ? saved.players.map(p => ({...p})) : [spawn(0), spawn(1)];
-  let tick = saved?.tick ?? 0, winner = saved?.winner ?? null;
-
-  function revive(i) {
-    // Stride three around the eight pads to vary starts without relying on randomness.
-    const other = players[1 - i];
-    const previous = pad[i];
-    let best = -1;
-    for (let n = 1; n < pads.length; n++) {
-      const candidate = (previous + 3 * n) % pads.length;
-      const [x, z] = pads[candidate], gap = Math.hypot(x - other.x, z - other.z);
-      if (gap > best) { best = gap; pad[i] = candidate; }
-      if (gap >= 50) break;
-    }
-    players[i] = spawn(i, players[i]);
-  }
-
-  function step(inputs) {
-    if (winner !== null) return;
-    tick++;
-    const returning = players.map(p => p.respawn === 1);
-    const fired = players.map((p, i) => {
-      if (p.respawn) {
-        p.respawn--;
-        return false;
+    const data={walker,cx,cz,pads:valid,split};
+    data.spawns=spawning.prepare(data);
+    // These paired ground sites stay off opening lanes and capture points.
+    data.supplies=[];
+    for (const [kind,u,v] of [['shield',24,-15],['ammo',29,1],['shield',37,77],['ammo',45,-67]]) {
+      for (const side of [-1,1]) {
+        const x=cx+side*u,z=cz+side*v;
+        if(walker.clearAtLeast([x,z],2.4))data.supplies.push({id:data.supplies.length,x,y:walker.floor([x,z]),z,kind});
       }
-      const input = Array.isArray(inputs) ? inputs[i] : undefined;
-      players[i] = stepMove(walker, world, p, input);
-      return pulse(players[i], input);
-    });
-    returning.forEach((ready, i) => { if (ready) revive(i); });
-    returning.forEach((ready, i) => {
-      if (!ready) return;
-      const self = players[i], other = players[1 - i];
-      self.yaw = Math.atan2(other.x - self.x, self.z - other.z);
-    });
-    // Resolve both pulses before applying damage. A simultaneous tag can be a tie.
-    const hits = players.map((p, i) => {
-      const other = players[1 - i];
-      return fired[i] && !other.respawn && !other.protection && connects(p, other, world, blocks);
-    });
-    hits.forEach((hit, i) => {
-      if (!hit) return;
-      const other = players[1 - i];
-      players[i].hits++;
-      other.hp -= 25;
-      if (other.hp === 0) {
-        players[i].score++;
-        Object.assign(other, {vx: 0, vz: 0, reload: 0, cooldown: 0, respawn: RESPAWN});
-      }
-    });
-    const [a, b] = players;
-    if (tick >= ROUND || a.score >= GOAL || b.score >= GOAL) {
-      winner = a.score === b.score ? -1 : a.score > b.score ? 0 : 1;
     }
+    layouts.set(world,data);
+    return data;
+  }
+  function freshArms(weapon=0) {
+    if (!Number.isInteger(weapon) || !WEAPONS[weapon]) weapon=0;
+    return {weapon,mags:WEAPONS.map(w=>w.mag),ammo:WEAPONS[weapon].mag,cooldown:0,reload:0,
+      equip:0,shots:0,heat:0,ads:0};
+  }
+  // This function also drives speculative muzzle effects. It cannot cause damage.
+  function stepWeapon(p,input) {
+    if (p.protection) p.protection--;
+    if (p.cooldown) p.cooldown--;
+    if (p.equip) p.equip--;
+    p.heat=Math.max(0,p.heat-.043);
+    p.ads=clamp(p.ads+(input?.aim===true && !p.equip && !p.reload ? .15 : -.18),0,1);
+    if (p.reload && --p.reload===0) p.ammo=WEAPONS[p.weapon].mag;
+    const slot=input?.weapon;
+    if (Number.isInteger(slot) && slot>=0 && slot<WEAPONS.length && slot!==p.weapon) {
+      p.mags[p.weapon]=p.ammo;
+      p.weapon=slot; p.ammo=p.mags[slot]; p.equip=16;
+      p.reload=0;p.heat=0;p.ads=0;
+    }
+    const gun=WEAPONS[p.weapon];
+    if (!p.equip && !p.reload && (!p.ammo || (input?.reload===true && p.ammo<gun.mag))) {
+      p.reload=gun.reload;
+    }
+    if (input?.fire!==true || p.cooldown || p.equip || p.reload || p.ammo<=0) return false;
+    p.shots++;p.protection=0;
+    p.cooldown=gun.interval;
+    p.heat=Math.min(1.2,p.heat+.44);
+    if (--p.ammo===0) p.reload=gun.reload;
+    return true;
   }
 
-  function snapshot() {
-    return {tick, ticksLeft: ROUND - tick, winner, players: players.map(p => ({...p}))};
+  function closest(world,origin,dir,targets,exclude,reach=MAX_TRAVEL,team=-1) {
+    let distance=reach, id=-1,critical=false;
+    for (let j=0;j<targets.length;j++) {
+      const t=targets[j];
+      if (j===exclude || !t || (team>=0 && t.team===team) || t.away || t.respawn || t.protection || t.hp===0) continue;
+      // The upper volume follows the eyes while crouching. The wider volume
+      // stops at the shoulders, leaving empty space on both sides of the head.
+      const body=intersect(origin,dir,[t.x,t.z,world.radius*.74],t.y-.71,feet(t,world));
+      const head=intersect(origin,dir,[t.x,t.z,.887],t.y+.948,t.y-.71);
+      const near=Math.min(body,head);
+      if (near<distance) {id=j;distance=near;critical=head<body;}
+    }
+    const barrier=trace(layout(world).walker,world,origin,dir,distance);
+    if (barrier<distance) {id=-1;distance=barrier;}
+    return {id,distance,critical:id>=0 && critical,point:pointAt(origin,dir,distance)};
   }
-  return {step, snapshot, checkpoint: () => ({...snapshot(), pad: [...pad]})};
-}
+  // A shoulder camera converges on the reticle. The second test always originates
+  // at the player's eye, so moving the camera around cover never bypasses a wall.
+  function sight(world,p,third,targets,id) {
+    const dir=direction(p.yaw,p.pitch);
+    if (!third) return dir;
+    const view=camera(layout(world).walker,world,p,true,p.ads);
+    const hit=closest(world,view,dir,targets,id,MAX_TRAVEL,p.team);
+    // A point under the reticle may be in front of the eyes even before
+    // the full diagonal camera offset has been travelled. Converge on a
+    // close player, but do not let the shoulder camera shoot backwards.
+    const target=targets[hit.id];
+    const blocked=hit.id<0 ? hit.distance<=view.distance+1 :
+      (target.x-p.x)*dir[0]+(target.z-p.z)*dir[2]<=0;
+    const end=blocked ? pointAt(view,dir,view.distance+8) : hit.point;
+    const offset=[end.x-p.x,end.y-p.y,end.z-p.z];
+    const len=Math.hypot(...offset);
+    return len>0 ? offset.map(v=>v/len) : dir;
+  }
+  function shotRay(p,axis,k) {
+    const gun=WEAPONS[p.weapon];
+    const aim=1-p.ads*(p.weapon===2 ? .22 : .92);
+    const cone=gun.spread*aim*(p.grounded ? 1-.24*p.crouch : 1.75);
+    const phi=p.shots*2.239+k*2.399963;
+    const radius=cone*(gun.pellets>1 ? Math.sqrt(k/(gun.pellets-1)) : .25+.7*p.heat);
+    const dx=Math.cos(phi)*radius,dy=Math.sin(phi)*radius;
+    // Build an orthogonal basis around the actual line of fire. Using
+    // world-up here would flatten the cone when looking up or down.
+    const h=Math.hypot(axis[0],axis[2]);
+    const rightX=h>1e-6 ? -axis[2]/h : Math.cos(p.yaw);
+    const rightZ=h>1e-6 ? axis[0]/h : Math.sin(p.yaw);
+    const x=axis[0]+rightX*dx-rightZ*axis[1]*dy;
+    const y=axis[1]+h*dy;
+    const z=axis[2]+rightZ*dx+rightX*axis[1]*dy;
+    const len=Math.hypot(x,y,z);
+    return [x/len,y/len,z/len];
+  }
 
-module.exports = {createDuel, TICK_RATE};
+  const FRAG_RADIUS=.55, FRAG_FUSE=Math.round(TICK_RATE*2.2), FRAG_REACH=34;
+  function surfaceNormal(g,block) {
+    if (!block || g.y>=block.top+FRAG_RADIUS-.0001) return [0,1,0];
+    if (g.y<=block.bottom-FRAG_RADIUS+.0001) return [0,-1,0];
+    const [x,z,w,d,c,s]=block.shape,dx=g.x-x,dz=g.z-z;
+    if (d===undefined) {
+      const r=Math.hypot(dx,dz)||1;
+      return [dx/r,0,dz/r];
+    }
+    // Transform back from the closest side of the oriented obstacle.
+    const u=dx*c+dz*s,v=dz*c-dx*s;
+    return Math.abs(u)-w>Math.abs(v)-d ? [c*Math.sign(u),0,s*Math.sign(u)] :
+      [-s*Math.sign(v),0,c*Math.sign(v)];
+  }
+  // Sweep a sphere, consume just the time to contact, and integrate the
+  // remaining fraction of the tick in the reflected direction. The last
+  // few shallow rebounds turn into rolling friction before the fuse ends.
+  function stepGrenade(walker,world,g) {
+    let remaining=1/TICK_RATE;
+    const face={};
+    for (let n=0;n<4 && remaining>.00001;n++) {
+      const mid=g.vy-GRAVITY*remaining*.5, speed=Math.hypot(g.vx,mid,g.vz);
+      if (speed<.000001) break;
+      const v=[g.vx/speed,mid/speed,g.vz/speed],full=speed*remaining;
+      const dist=trace(walker,world,g,v,full,FRAG_RADIUS,face);
+      g.x+=dist*v[0];g.y+=dist*v[1];g.z+=dist*v[2];
+      g.vy-=GRAVITY*dist/speed;
+      if (dist>=full) break;
+      remaining-=dist/speed;
+      const [nx,ny,nz]=surfaceNormal(g,face.block);
+      g.x+=nx*.002;g.y+=ny*.002;g.z+=nz*.002;
+      const vn=g.vx*nx+g.vy*ny+g.vz*nz;
+      if (vn>=0) continue;
+      const rolling=ny>0 && vn>-6;
+      const drag=rolling ? .96 : .72,impulse=(rolling ? drag : drag+.43)*vn;
+      g.vx=g.vx*drag-impulse*nx;
+      g.vy=g.vy*drag-impulse*ny;
+      g.vz=g.vz*drag-impulse*nz;
+      if (!rolling && vn<-5) g.bounces++;
+      if (rolling) {
+        if (Math.hypot(g.vx,g.vz)<.85) g.vx=g.vz=0;
+        // Carry horizontal motion to the next edge without penetrating
+        // adjacent walls. Resume falling on the next fixed step.
+        const horizontal=Math.hypot(g.vx,g.vz);
+        if (horizontal) {
+          const ray=[g.vx/horizontal,0,g.vz/horizontal];
+          const slide=trace(walker,world,g,ray,horizontal*remaining,FRAG_RADIUS);
+          g.x+=slide*ray[0];g.z+=slide*ray[2];
+        }
+        break;
+      }
+    }
+    g.fuse--;
+  }
+  function splash(walker,world,g,p) {
+    const dx=p.x-g.x,dz=p.z-g.z,leg=feet(p,world),span=p.y-leg;
+    const dist=Math.hypot(dx,clamp(g.y,leg+1,p.y)-g.y,dz);
+    if (dist>=FRAG_REACH) return 0;
+    // Sample three heights. Low cover can intercept part of a blast,
+    // while a solid wall between the burst and all three blocks it.
+    let visible=0;
+    for (const h of [.2,.59,.94]) {
+      const dy=leg+span*h-g.y,len=Math.hypot(dx,dy,dz);
+      if (len<.01 || trace(walker,world,g,[dx/len,dy/len,dz/len],len)>=len) visible++;
+    }
+    return Math.round(132*clamp((FRAG_REACH-dist)/(FRAG_REACH-4),0,1)*visible/3);
+  }
+
+  function createDuel(world,saved=null,roster=[0,1],format='solo',starters=[],seed=0) {
+    const mode=rules.find(saved?.mode??format).key;
+    const teams=rules.team(mode);
+    const map=layout(world),{walker,cx,cz,pads}=map;
+    seed=saved?.seed ?? seed;
+    const pad=saved ? saved.pad.slice() : spawning.opening(map,roster,teams,seed);
+    const recent=saved?.recent?.slice() ?? [];
+    function spawn(i,old) {
+      const [x,z]=pads[pad[i]];
+      const team=teams ? old?.team ?? (roster.indexOf(i)%2) : -1;
+      return {team,points:old?.points || 0,x,z,y:walker.floor([x,z])+world.eye,yaw:Math.atan2(cx-x,z-cz),pitch:0,
+        vx:0,vz:0,vy:0,grounded:true,grace:5,crouch:0,sprint:false,jumpHeld:false,slide:0,duckHeld:false,
+        hp:100,grenades:1,respawn:0,protection:old ? PROTECT : 0,away:false,
+        score:old?.score || 0,deaths:old?.deaths || 0,hits:old?.hits || 0,
+        ...freshArms(old?.weapon ?? starters[i]),shots:old?.shots || 0};
+    }
+    const players=saved ? saved.players.map(p=>p && {grenades:1,...p,mags:[...p.mags]}) :
+      pad.map((_,i)=>roster.includes(i) ? spawn(i) : null);
+    if(!saved && teams) {
+      for (const p of players) if(p) p.yaw=p.team===0 ? 0 : Math.PI;
+    } else if(!saved && roster.length===2) {
+      for (const id of roster) {
+        const p=players[id],other=players[roster[0]===id?roster[1]:roster[0]];
+        p.yaw=Math.atan2(other.x-p.x,p.z-other.z);
+      }
+    }
+    const goals=rules.objectives(mode,players,layout(world),saved,TICK_RATE);
+    let tick=saved?.tick || 0, winner=saved?.winner ?? null, eventId=saved?.eventId || 0;
+    let events=saved?.events || [],feed=saved?.feed || [];
+    let grenades=(saved?.grenades||[]).map(g=>({...g})),blasts=saved?.blasts?.slice()||[];
+    function throwFrom(id,aim={}) {
+      const p=players[id];
+      if (winner!==null || !p || !p.hp || p.away || p.respawn || !p.grenades ||
+          (aim.life!==undefined && aim.life!==p.deaths)) return false;
+      const yaw=Number.isFinite(aim.yaw)?motion.wrap(aim.yaw):p.yaw;
+      const pitch=Number.isFinite(aim.pitch)?clamp(aim.pitch,-1.32,1.32):p.pitch;
+      const axis=sight(world,{...p,yaw,pitch},aim.third===true,players,id);
+      const tilt=Math.asin(clamp(axis[1],-1,1));
+      const [x,y,z]=direction(Math.atan2(axis[0],-axis[2]),Math.min(tilt+.183,1.48));
+      p.grenades=0;
+      p.protection=0;
+      grenades.push({id:++eventId,by:id,x:p.x,y:p.y,z:p.z,vx:x*90+p.vx,vy:y*90+p.vy,vz:z*90+p.vz,
+        fuse:FRAG_FUSE,bounces:0});
+      return true;
+    }
+    function explosives(hits) {
+      if (blasts.length && tick-blasts[0].at>72) blasts=blasts.filter(b=>tick-b.at<=72);
+      if (!grenades.length) return;
+      for (const g of grenades) {
+        stepGrenade(walker,world,g);
+        if (g.fuse>0) continue;
+        const event={id:g.id,at:tick,by:g.by,gun:WEAPONS.length,critical:false,x:g.x,y:g.y,z:g.z,hits:[]};
+        blasts.push(event);
+        for (let target=0;target<players.length;target++) {
+          const p=players[target];
+          if (!p || !p.hp || p.respawn || p.protection || p.away ||
+              (teams && target!==g.by && players[g.by].team===p.team)) continue;
+          const amount=splash(walker,world,g,p);
+          if (amount) hits.push({i:g.by,target,amount,event});
+        }
+      }
+      grenades=grenades.filter(g=>g.fuse>0);
+    }
+    // The static cases come from the map. Only availability, collector
+    // and amount travel over the wire. A case is awarded once per cycle.
+    const supplies=map.supplies.map((_,i)=>saved?.supplies?.[i] || [0,-1,0]);
+    function pickups() {
+      for (const s of map.supplies) {
+        if(tick<supplies[s.id][0])continue;
+        const shield=s.kind==='shield';
+        let best=5.3**2,id=-1;
+        for(let i=0;i<players.length;i++) {
+          const p=players[i];
+          if(!p || !p.hp || p.protection || p.respawn || p.away || !p.grounded)continue;
+          const d=(p.x-s.x)**2+(p.z-s.z)**2;
+          if(d>=best || Math.abs(feet(p,world)-s.y)>2)continue;
+          if(shield ? p.hp>=100 : WEAPONS.every((gun,j)=>(j===p.weapon?p.ammo:p.mags[j])===gun.mag))continue;
+          best=d;id=i;
+        }
+        if(id<0)continue;
+        const p=players[id];
+        let amount=0;
+        if(shield) {
+          amount=Math.min(40,100-p.hp);
+          p.hp+=amount;
+        } else {
+          for(const [i,gun] of WEAPONS.entries()) {
+            amount+=gun.mag-(p.weapon===i?p.ammo:p.mags[i]);
+            p.mags[i]=gun.mag;
+          }
+          p.ammo=WEAPONS[p.weapon].mag;
+          p.reload=0;
+        }
+        supplies[s.id]=[tick+22*TICK_RATE,id,amount];
+      }
+    }
+    const history=saved?.history || [];
+    let flights=saved?.flights || [];
+    const historyRow=p=>!p || p.respawn || p.away || p.protection ? null :
+      [Math.round(p.x*64),Math.round(p.y*64),Math.round(p.z*64),Math.round(p.crouch*64),p.deaths];
+    function savePose() {
+      history.push(players.map(historyRow));
+      if (history.length>REWIND+1) history.shift();
+    }
+    if (!saved) savePose();
+    function targetsAt(seenTick) {
+      if (!Number.isFinite(seenTick) || seenTick>=tick) return players;
+      const back=clamp(tick-Math.round(seenTick),1,history.length);
+      const poses=history[history.length-back];
+      return players.map((p,i)=>{
+        const h=poses?.[i];
+        if (!h || !p || h[4]!==p.deaths || p.respawn || p.away || p.protection) return null;
+        return {x:h[0]/64,y:h[1]/64,z:h[2]/64,crouch:h[3]/64,team:p.team};
+      });
+    }
+    function revive(i,sightLines) {
+      const old=players[i];
+      pad[i]=spawning.choose(map,world,players,i,pad[i],recent,goals.markers,tick,seed,sightLines);
+      recent.push([pad[i],tick,i]);
+      if(recent.length>16)recent.shift();
+      players[i]=spawn(i,old);
+    }
+    function faceRival(i) {
+      const me=players[i];
+      let close=Infinity;
+      for (const other of players) if (other && other!==me && (!teams || other.team!==me.team) && !other.respawn && !other.away) {
+        const dist=Math.hypot(me.x-other.x,me.z-other.z);
+        if (dist<close) {close=dist;me.yaw=Math.atan2(other.x-me.x,me.z-other.z);}
+      }
+    }
+    function step(inputs=[]) {
+      if (winner!==null) return;
+      tick++;
+      const fired=[],returning=[];
+      for (let i=0;i<players.length;i++) {
+        const p=players[i];
+        if (!p || p.away) continue;
+        if (p.respawn) { if (--p.respawn===0) returning.push(i); continue; }
+        const moved=players[i]=stepMove(walker,world,p,inputs[i]);
+        if (stepWeapon(moved,inputs[i])) fired.push(i);
+      }
+      // Finish movement first. Each placement immediately reserves its spot
+      // against the other players due to return on this same simulation tick.
+      if(returning.length) {
+        const sightLines=new Map();
+        for (const i of returning) revive(i,sightLines);
+        for (const i of returning) faceRival(i);
+      }
+      for(let i=0;i<players.length;i++) for(let j=i+1;j<players.length;j++)
+        motion.contact(walker,world,players[i],players[j]);
+      // Round travel is finite. Integrate gravity in plan units and sweep
+      // the full arc segment each tick so a fast round cannot skip thin cover.
+      for (const i of fired) {
+        const p=players[i],gun=WEAPONS[p.weapon];
+        const command=inputs[i].shot || inputs[i];
+        const seen=command.viewTick;
+        const lag=Number.isFinite(seen) ? clamp(tick-Math.round(seen),0,REWIND) : 0;
+        const aim=inputs[i].shot ? {...p,yaw:motion.wrap(command.yaw),pitch:clamp(command.pitch,-1.32,1.32)} : p;
+        const axis=sight(world,aim,command.third===true,targetsAt(tick-lag),i);
+        const muzzle={id:++eventId,at:tick,by:i,gun:p.weapon,shot:p.shots};
+        events.push(muzzle);
+        for (let k=0;k<gun.pellets;k++) {
+          const ray=shotRay(aim,axis,k);
+          flights.push({by:i,gun:p.weapon,shot:p.shots,lag,k,x:p.x,y:p.y,z:p.z,
+            vx:ray[0]*gun.speed,vy:ray[1]*gun.speed,vz:ray[2]*gun.speed,dist:0});
+        }
+      }
+      const hits=[],airborne=[],seenPoses=new Map(),grouped=new Map();
+      for (const r of flights) {
+        if (!players[r.by]) continue;
+        const gun=WEAPONS[r.gun];
+        const velocity=[r.vx,r.vy-GRAVITY/(2*TICK_RATE),r.vz];
+        const length=Math.hypot(...velocity);
+        const travel=Math.min(length/TICK_RATE,MAX_TRAVEL-r.dist);
+        const ray=velocity.map(v=>v/length);
+        if (!seenPoses.has(r.lag)) seenPoses.set(r.lag,targetsAt(tick-r.lag));
+        const contact=closest(world,r,ray,seenPoses.get(r.lag),r.by,travel,players[r.by].team);
+        r.dist+=contact.distance;
+        if (contact.id<0 && contact.distance>=travel) {
+          r.x=contact.point.x;r.y=contact.point.y;r.z=contact.point.z;
+          r.vy-=GRAVITY/TICK_RATE;
+          if (r.dist<MAX_TRAVEL) airborne.push(r);
+          continue;
+        }
+        // Multiple pellets reaching one shield on this tick share a damage
+        // confirmation. Keep only a few cosmetic scatter impacts per shot.
+        if (contact.id<0 && r.k>2) continue;
+        const key=r.by+'-'+r.shot+'-'+contact.id;
+        const point=contact.point,damage=contact.critical ? gun.critical : gun.damage;
+        if (contact.id>=0 && grouped.has(key)) {
+          grouped.get(key).amount+=Math.round(damage*clamp(1-(r.dist-gun.range)/(2*gun.range),.55,1));
+          continue;
+        }
+        const event={id:++eventId,at:tick,by:r.by,gun:r.gun,shot:r.shot,
+          critical:contact.critical,end:[point.x,point.y,point.z].map(x=>Math.round(x*16)/16),hits:[]};
+        events.push(event);
+        if (contact.id>=0) {
+          const falloff=clamp(1-(r.dist-gun.range)/(2*gun.range),.55,1);
+          const hit={i:r.by,target:contact.id,amount:Math.round(damage*falloff),event};
+          grouped.set(key,hit);hits.push(hit);
+        }
+      }
+      flights=airborne;
+      explosives(hits);
+      for (const {i,target,amount,event} of hits) {
+        const p=players[i], t=players[target];
+        if (t.hp<=0) continue;
+        if(i!==target) p.hits++;
+        const dealt=Math.min(amount,t.hp);
+        t.hp-=dealt;
+        event.hits.push([target,dealt]);
+        if (!t.hp) {
+          const tagId=event.gun===WEAPONS.length ? ++eventId : event.id;
+          if(i!==target) {
+            p.score++;
+            goals.tagged(i,target,tagId,tick);
+          }
+          t.deaths++;
+          t.respawn=RESPAWN;
+          t.vx=t.vy=t.vz=t.reload=t.cooldown=0;
+          feed.push({id:tagId,at:tick,by:i,target,gun:event.gun,critical:event.critical});
+        }
+      }
+      // All eight Swift magazines can discharge 48 rounds in 24 ticks.
+      // Keep reports, damage and nearby debris on separate budgets, so a
+      // wall of simultaneous pellet contacts can't displace other effects.
+      if (events.length>24 || (events.length && tick-events[0].at>24)) {
+        let reports=48,confirmed=48,cosmetic=24,write=events.length;
+        for (let n=write-1;n>=0;n--) {
+          const e=events[n];
+          if (tick-e.at>24) break;
+          if ((!e.end ? reports-- : e.hits.length ? confirmed-- : cosmetic--) > 0)
+            events[--write]=e;
+        }
+        if (write) events=events.slice(write);
+      }
+      if (feed.length>MAX_PLAYERS) feed=feed.slice(-MAX_PLAYERS);
+      pickups();
+      goals.resolve(tick);
+      savePose();
+      winner=goals.result(tick>=ROUND);
+    }
+    function setAway(id,value) {
+      const p=players[id];
+      if (!p) return;
+      if(value)goals.release(id,tick);
+      p.away=value;
+      p.vx=p.vz=0;
+    }
+    function drop(id) {
+      goals.release(id,tick);
+      players[id]=null;grenades=grenades.filter(g=>g.by!==id);flights=flights.filter(r=>r.by!==id);
+    }
+    function snapshot() {
+      return {tick,ticksLeft:ROUND-tick,winner,...goals.snapshot(),
+        grenades:grenades.map(g=>({...g})),blasts:blasts.slice(),
+        players:players.map(p=>p && {...p,mags:[...p.mags]}),supplies:supplies.slice(),events:events.slice(),feed:feed.slice()};
+    }
+    return {step,throwFrom,snapshot,setAway,drop,markers:goals.markers,status:()=>({tick,winner}),peek:()=>players,
+      checkpoint:()=>({...snapshot(),seed,recent:recent.slice(),pad:pad.slice(),history:history.slice(),flights:flights.map(r=>({...r})),eventId})};
+  }
+  return {createDuel,layout,stepGrenade,FRAG_FUSE,FRAG_REACH,closest,sight,shotRay,stepWeapon,freshArms,seedFor:spawning.seedFor,
+    rules,TICK_RATE,GOAL,ROUND,RESPAWN,PROTECT,REWIND,MAX_PLAYERS,WEAPONS};
+})();
+if (typeof module!=='undefined') module.exports=ArenaGame;

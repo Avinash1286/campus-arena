@@ -6,7 +6,10 @@ from PIL import Image
 ROOT = Path(__file__).resolve().parents[1]
 MEDIA = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.dng', '.mp4', '.mov', '.avi', '.mkv', '.webm', '.mp3', '.m4a', '.wav', '.zip', '.7z', '.rar', '.pdf', '.psd', '.blend', '.glb'}
 # Every picture here was checked for people, number plates and readable notices.
-CHECKED = {'src/game/preview.jpg'} | {f'assets/textures/{n}' for n in (
+# Generated game effects only. Raw recordings and Sound private files stay out of Git.
+SOUND_BANK = 'assets/arena/soundbank.mp3'
+# Lite graphics and loadout renders come from the original parametric meshes in models.js.
+CHECKED = {'src/game/preview.jpg', 'assets/arena/players.webp', 'assets/arena/gear.webp', 'assets/arena/loadout.webp'} | {f'assets/textures/{n}' for n in (
     'brick.jpg', 'concrete.jpg', 'grass.jpg', 'plaster.jpg', 'prints.jpg', 'relief_tint.png', 'slate.jpg', 'stone.jpg', 'tarmac.jpg')}
 LIMIT = 1_500_000
 PERSONAL = re.compile(rb'[A-Za-z]:[\\/]+Users[\\/]+\w|/home/\w+/|/Users/\w+/|gh[pousr]_\w{30}|-----BEGIN [A-Z ]*PRIVATE KEY')
@@ -14,7 +17,7 @@ PERSONAL = re.compile(rb'[A-Za-z]:[\\/]+Users[\\/]+\w|/home/\w+/|/Users/\w+/|gh[
 
 def problems(name, data):
     ending = Path(name).suffix.lower()
-    if ending in MEDIA and name not in CHECKED:
+    if ending in MEDIA and name not in CHECKED and name != SOUND_BANK:
         yield 'media file that is not on the checked list in tools/check_files.py'
     if len(data) > LIMIT:
         yield f'{len(data):,} bytes, the limit is {LIMIT:,}'

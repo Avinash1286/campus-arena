@@ -58,7 +58,7 @@ def main():
     # The walk can be copied as a single offline file. Keep its full attribution inside.
     notice = (ROOT / 'THIRD_PARTY_NOTICES.txt').read_text(encoding='utf-8')
     assert '-->' not in notice
-    DEST.write_text(page + '\n<!--\n' + notice + '-->\n', encoding='utf-8')
+    DEST.write_text(page + '\n<!--\n' + notice + '-->\n', encoding='utf-8', newline='\n')
     print(f'{DEST.relative_to(ROOT)} · {DEST.stat().st_size:,} bytes')
 
 

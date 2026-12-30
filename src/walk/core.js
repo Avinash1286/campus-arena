@@ -9,7 +9,8 @@ function makeWalker(world) {
   // to a new street then cost one lookup instead of a campus-wide scan.
   const empty = {boxes:[],discs:[],floors:[]};
   for (const group of ['boxes','discs','floors']) {
-    for (const shape of world[group]) {
+    const shapes=group==='floors' && world.slabs ? [...world[group],...world.slabs] : world[group];
+    for (const shape of shapes) {
       const [x,z,w,d] = shape;
       const radius = group === 'discs' ? w : Math.hypot(w,d);
       const reach = group === 'floors' ? 0 : REACH;
@@ -41,12 +42,14 @@ function makeWalker(world) {
     p[1] = z + nu * s + nv * c;
     return true;
   }
-  function settle(p) {
+  function settle(p, skip) {
     const solids = near(p);
     for (let pass = 0; pass < 6; pass++) {
       let hit = false;
-      for (const b of solids.boxes) hit = push(p, ...b) || hit;
-      for (const [x, z, r] of solids.discs) {
+      for (const b of solids.boxes) if (!skip || !skip(b)) hit = push(p, ...b) || hit;
+      for (const disc of solids.discs) {
+        if (skip && skip(disc)) continue;
+        const [x, z, r] = disc;
         const dx = p[0] - x, dz = p[1] - z, gap = Math.hypot(dx, dz);
         if (gap >= r + R) continue;
         const k = (r + R) / (gap || 1);
@@ -72,14 +75,19 @@ function makeWalker(world) {
     return best;
   }
   return {
-    clear,
+    clear, near,
+    // The spatial index already includes everything within REACH. Placement
+    // checks need only a yes/no answer, even in the middle of open ground.
+    clearAtLeast(p,margin) {
+      return margin+R<=REACH ? gapTo(p,near(p))>=margin+R : clear(p)>=margin;
+    },
     // Small substeps stop a slow frame from jumping through a thin fence.
-    move(from, dx, dz) {
+    move(from, dx, dz, skip) {
       const n = Math.max(1, Math.ceil(Math.hypot(dx, dz) / (R / 2)));
       let at = [...from];
       for (let i = 0; i < n; i++) {
         const next = [at[0] + dx / n, at[1] + dz / n];
-        if (!settle(next)) break;
+        if (!settle(next, skip)) break;
         at = next;
       }
       return at;

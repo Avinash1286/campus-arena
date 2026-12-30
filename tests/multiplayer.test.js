@@ -1,32 +1,37 @@
 'use strict';
-const {test, before, after, afterEach} = require('node:test');
+const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const {on, once} = require('node:events');
 const {WebSocket} = require('ws');
 const {createServer} = require('../tools/serve-arena.js');
 const {attachMultiplayer} = require('../server/multiplayer.js');
-const {Room, TICK_RATE} = require('../server/rooms.js');
+const {Room, TICK_RATE, wire} = require('../server/rooms.js');
 const world = require('../dist/arena/world.json');
 
-const server = createServer(), clients = new Set();
+const clients = new Set();
 let origin, endpoint;
-before(async () => {
-  attachMultiplayer(server, world);
+async function listen(t, maxRooms = 1) {
+  const server = createServer();
+  const sockets = attachMultiplayer(server, world, {maxRooms});
+  t.after(async () => {
+    for (const socket of clients) socket.terminate();
+    clients.clear();
+    const closed = once(sockets, 'close');
+    server.close();
+    await closed;
+    assert.equal(sockets.clients.size, 0);
+  });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const host = '127.0.0.1:' + server.address().port;
   origin = 'http://' + host;
   endpoint = 'ws://' + host + '/ws';
-});
-afterEach(() => {
-  for (const socket of clients) socket.terminate();
-  clients.clear();
-});
-after(() => new Promise(resolve => server.close(resolve)));
+  return sockets;
+}
 
 // Queue frames from the start so back-to-back welcome and state messages are safe.
-async function enter(options) {
-  const socket = new WebSocket(endpoint, {origin});
+async function enter(options, socketOptions) {
+  const socket = new WebSocket(endpoint, {origin, ...socketOptions});
   clients.add(socket);
   const inbox = on(socket, 'message', {close: ['close'], signal: AbortSignal.timeout(20000)});
   const closed = once(socket, 'close').then(([code]) => code);
@@ -35,7 +40,9 @@ async function enter(options) {
     for (;;) {
       const {done, value} = await inbox.next();
       assert.ok(!done, 'Socket closed before the expected message');
-      const message = JSON.parse(value[0].toString());
+      const packet = JSON.parse(value[0].toString());
+      if (options.compact && packet.match) assert.equal(packet.wire, 1);
+      const message = wire.expand(packet);
       if (accept(message)) return message;
       assert.notEqual(message.type, 'error', message.message);
     }
@@ -43,8 +50,8 @@ async function enter(options) {
   const state = (phase, filter = () => true) =>
     next(m => m.type === 'state' && m.phase === phase && filter(m));
   await once(socket, 'open');
-  send({type: 'enter', version: 1, ...options});
-  return {socket, closed, send, state, first: await next(() => true)};
+  send({type: 'enter', version: 2, ...options});
+  return {socket, closed, send, state, next, first: await next(() => true)};
 }
 
 async function rejected(options, pattern) {
@@ -57,7 +64,8 @@ async function rejected(options, pattern) {
 const ready = {type: 'ready', value: true}, loaded = {type: 'loaded'};
 const pulse = {type: 'input', forward: 0, right: 0, yaw: 0, pitch: 0, fire: true};
 
-test('rejects foreign origins, obsolete clients and missing rooms', async () => {
+test('rejects foreign origins, obsolete clients and missing rooms', async t => {
+  await listen(t);
   const foreign = new WebSocket(endpoint, {origin: 'https://example.invalid'});
   clients.add(foreign);
   await assert.rejects(once(foreign, 'open'), /403/);
@@ -65,8 +73,9 @@ test('rejects foreign origins, obsolete clients and missing rooms', async () => 
   await rejected({code: 'NOTAROOM'}, /not found/i);
 });
 
-test('friends join by invite, score, reconnect after a pause and leave', async () => {
-  const host = await enter({create: true, name: 'Mint'});
+test('friends join by invite, score, reconnect after a pause and leave', async t => {
+  await listen(t);
+  const host = await enter({create: true, capacity: 2, name: 'Mint'});
   const {code, inviteOrigin} = host.first;
   assert.equal(host.first.type, 'welcome');
   assert.equal(host.first.id, 0);
@@ -108,14 +117,15 @@ test('friends join by invite, score, reconnect after a pause and leave', async (
   friend.socket.terminate();
   const paused = await host.state('paused');
   assert.equal(paused.peers[1].connected, false);
-  await rejected({code, token: 'wrong'}, /full/i);
+  await rejected({code, token: 'wrong'}, /in progress/i);
   const back = await enter({code, token: friend.first.token});
   assert.equal(back.first.restored, true);
   assert.notEqual(back.first.token, friend.first.token);
   assert.equal(back.first.id, 1);
   back.send(loaded);
   const resuming = await back.state('countdown');
-  assert.deepEqual(resuming.match, paused.match);
+  assert.equal(resuming.match.tick, paused.match.tick);
+  assert.equal(resuming.match.players[1].away, false);
   assert.equal(resuming.peers[1].name, 'Gold');
   assert.ok(resuming.round > active.round);
   const resumed = await host.state('play');
@@ -165,4 +175,154 @@ test('a rematch needs both players and starts with fresh scores and input sequen
   room.advance(186067);
   room.advance(186100);
   assert.equal(state.match.players[0].shots, 1);
+});
+
+test('eight live sockets, mixed packet formats, mid-round return and seat limit', async t => {
+  await listen(t);
+  const host = await enter({create:true, compact:true, mode:'teams'});
+  const code = host.first.code;
+  const guests = await Promise.all(Array.from({length:7},(_,i)=>enter({code,compact:i%2===0})));
+  const party = [host,...guests].sort((a,b)=>a.first.id-b.first.id);
+  assert.equal(new Set(party.map(p=>p.first.id)).size,8);
+  await rejected({code},/full/i);
+  for (const p of party) {p.send(loaded); p.send(ready);}
+  const views = await Promise.all(party.map(p=>p.state('play')));
+  for (const v of views) {
+    assert.equal(v.mode,'teams');
+    assert.equal(v.peers.length,8);
+    assert.deepEqual(v.match.players.map(p=>p.team),[0,1,0,1,0,1,0,1]);
+  }
+  const round=views[0].round;
+  for(const p of party)p.send({...pulse,fire:false,forward:1,round,seq:1,weapon:0,pulses:[]});
+  await Promise.all(party.map(p=>p.state('play',v=>v.ack===1 && v.match.players.every(
+    q=>Math.hypot(q.vx,q.vz)>0
+  ))));
+  const away=party.pop();
+  away.socket.terminate();
+  const view=await host.state('play',m=>m.match.players[7].away);
+  assert.equal(view.round, round);
+  const back=await enter({code,token:away.first.token,compact:true});
+  assert.equal(back.first.id,7);
+  assert.equal(back.first.restored,true);
+  back.send(loaded);
+  const resumed=await back.state('play',m=>!m.match.players[7].away);
+  assert.equal(resumed.round,round);
+  assert.ok(resumed.match.tick>=view.match.tick);
+  // With the server full, the new connection can arrive before the old one closes.
+  const fresh=await enter({code,token:back.first.token});
+  assert.equal(fresh.first.id,7);
+  assert.equal(fresh.first.restored,true);
+  assert.notEqual(fresh.first.token,back.first.token);
+  assert.equal(await back.closed,1008);
+  await rejected({code,token:back.first.token},/already rejoined/i);
+  fresh.send(loaded);
+  const live=await fresh.state('play',m=>!m.match.players[7].away);
+  assert.equal(live.round,round);
+  assert.ok(live.peers.every(p=>p.connected));
+  party.push(fresh);
+  for(const p of party)p.send({type:'leave'});
+  for(const p of party)assert.equal(await p.closed,1000);
+  await rejected({code},/not found/i);
+});
+
+test('refresh in the lobby keeps one seat and a late close cannot displace its owner', async t => {
+  await listen(t);
+  const old = await enter({create: true, name: 'Mint'});
+  const {code, token} = old.first;
+  const fresh = await enter({code, token, name: 'Other'});
+  assert.equal(fresh.first.restored, true);
+  assert.equal(fresh.first.id, old.first.id);
+  assert.notEqual(fresh.first.token, token);
+  assert.equal(await old.closed, 1008);
+  await rejected({code, token}, /already rejoined/i);
+  fresh.send(loaded);
+  const view = await fresh.state('lobby', s => s.peers[0].loaded);
+  assert.equal(view.peers[0].name, 'Mint');
+  assert.equal(view.peers[0].connected, true);
+  assert.equal(view.peers[1], null);
+});
+
+test('idle expiry frees capacity and leaves a newer room connected', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  await listen(t, 2);
+  const old = await enter({create: true});
+  const friend = await enter({code: old.first.code});
+  now = 15 * 60_000;
+  const active = await enter({create: true});
+  await rejected({create: true}, /busy/i);
+  now = 30 * 60_000 + 100;
+  const fresh = await enter({create: true});
+  assert.equal(fresh.first.type, 'welcome');
+  for (const p of [old, friend]) {
+    const error = await p.next(m => m.type === 'error');
+    assert.match(error.message, /expired/i);
+    assert.equal(await p.closed, 1008);
+  }
+  await rejected({code: old.first.code}, /not found/i);
+  active.send(loaded);
+  const live = await active.state('lobby', s => s.peers[0].loaded);
+  assert.equal(live.peers[0].connected, true);
+  assert.equal(live.peers[1], null);
+});
+
+test('a missed heartbeat reserves the seat for 20 seconds then clears an empty room', {timeout: 10000}, async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  t.mock.timers.enable({apis: ['setInterval']});
+  const sockets = await listen(t);
+  const old = await enter({create: true}, {autoPong: false});
+  const closed = once([...sockets.clients][0], 'close');
+  const ping = once(old.socket, 'ping');
+  t.mock.timers.tick(5000);
+  await ping;
+  t.mock.timers.tick(5000);
+  await closed;
+  assert.equal(await old.closed, 1006);
+  now = 19_900;
+  await rejected({create: true}, /busy/i);
+  now = 20_100;
+  await rejected({code: old.first.code}, /not found/i);
+  assert.equal((await enter({create: true})).first.type, 'welcome');
+});
+
+test('a server stall cannot backdate new movement or let a packet burst accelerate play', async t => {
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const sockets = await listen(t);
+  const host = await enter({create: true});
+  const friend = await enter({code: host.first.code});
+  for (const p of [host, friend]) { p.send(loaded); p.send(ready); }
+  await host.state('countdown');
+  now = 3000;
+  const start = await host.state('play');
+  assert.equal(start.match.tick, 1);
+  now += 50;
+  for (let seq = 1; seq <= 20; seq++) {
+    host.send({...pulse, round: start.round, seq, forward: 1, fire: false});
+  }
+  host.send({type: 'ping', sent: 42});
+  const past = await host.state('play');
+  assert.equal(past.match.tick, 3);
+  assert.equal(past.ack, 0);
+  assert.equal(past.match.players[0].z, start.match.players[0].z);
+  assert.equal((await host.next(m => m.type === 'pong')).sent, 42);
+  now += 34;
+  const current = await host.state('play');
+  assert.equal(current.match.tick, 6);
+  assert.equal(current.ack, 20);
+  assert.equal(current.repeated, 1);
+  assert.ok(current.match.players[0].z < past.match.players[0].z);
+
+  // Simulate a temporarily backed-up TCP send queue on just the host.
+  let buffered = 16 * 1024;
+  t.mock.getter([...sockets.clients][0], 'bufferedAmount', () => buffered);
+  now += 5000;
+  const other = await friend.state('play', s => s.match.tick > 6);
+  assert.equal(other.match.tick, 9);
+  host.send({type: 'ping', sent: 43});
+  assert.equal((await host.next(() => true)).type, 'pong');
+  buffered = 0;
+  now += 50;
+  assert.equal((await host.state('play')).match.tick, 12);
 });

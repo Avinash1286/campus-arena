@@ -190,8 +190,11 @@ def make():
     boxes, discs, floors = [], [], []
     for s in sites:
         boxes += building(s['box'], s.get('entrances', {}).get('bays', []))
+    facade_count = len(boxes)
     boxes.extend(solid(*bounds) for bounds in campus.bike_bounds)
+    bike_count = len(boxes) - facade_count
     boxes.extend(solid(*bounds) for bounds in campus.carpark_bounds)
+    vehicle_count = len(boxes)
     outline = list(campus.OUTLINE)
     # A short street-side approach, separate from the original board boundary.
     # It continues along the footpath past the painted walls. The walls themselves are solid boxes.
@@ -228,6 +231,12 @@ def make():
     for i in range(24):
         a = low_z + (high_z - low_z) * i / 24
         floors.append(solid((rx0 + rx1) / 2, (a + 858) / 2, rx1 - rx0, 858 - a) + [round(.7 + (rise - .7) * (i + 1) / 24, 3)])
+    # Arena-only sidecar. Keep the solo footprint format unchanged. The few
+    # compound shapes (facades, parked vehicles and gates) use proxy heights.
+    box_tops = [72] * facade_count + [7.5] * bike_count
+    box_tops += [10.2] * (vehicle_count - len(box_tops))
+    box_tops += [24] * (len(boxes) - len(box_tops))
+    disc_tops = [32] * len(discs)
     for name, g, a in calls:
         if g in (gate.GATE, 'E Block entrance stair', 'Library back stairs'):
             continue
@@ -245,8 +254,10 @@ def make():
             continue
         if name == 'box':
             boxes.append(solid(a[0], a[1], a[2], a[3], a[7] if len(a) > 7 else 0))
+            box_tops.append(round(float(top), 3))
         else:
             discs.append([round(float(v), 3) for v in a[:3]])
+            disc_tops.append(round(float(top), 3))
     # Keep the walker a step away from the Library and C Block fronts.
     for x, z, ww, dd, deg in CLEARANCE:
         boxes.append(solid(x, z, ww, dd, deg))
@@ -398,6 +409,9 @@ def make():
                  sites=[solid(*s['box'][:5]) for s in sites],
                  buildings=[g[1:] for g in groups if g[0] in own])
     WALK.mkdir(parents=True, exist_ok=True)
+    box_tops += [72] * (len(boxes) - len(box_tops))
+    assert len(box_tops) == len(boxes) and len(disc_tops) == len(discs)
+    (WALK / 'cover.json').write_text(json.dumps(box_tops + disc_tops), encoding='utf-8')
     (WALK / 'world.json').write_text(json.dumps(world, ensure_ascii=False, default=float), encoding='utf-8')
     length = sum(math.dist(a, b) for a, b in zip(route, route[1:]))
     print(f'{len(boxes)} boxes, {len(discs)} discs, {len(floors)} steps, {len(places)} places, {len(doors)} doors')

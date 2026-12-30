@@ -1,0 +1,193 @@
+'use strict';
+
+// Run against the local arena build with node --test tests/touch.test.js.
+const {test} = require('node:test');
+const assert = require('node:assert/strict');
+const {once} = require('node:events');
+const {existsSync} = require('node:fs');
+const {chromium} = require('playwright-core');
+const {WebSocket} = require('ws');
+const {createServer} = require('../tools/serve-arena.js');
+const {attachMultiplayer} = require('../server/multiplayer.js');
+const {VERSION} = require('../server/rooms.js');
+const {WEAPONS} = require('../server/duel.js');
+const world = require('../dist/arena/world.json');
+
+const notched = {width:740, height:360, left:35, right:35, top:24, bottom:21};
+const compact = {width:568, height:320, left:0, right:0, top:0, bottom:0};
+
+async function resize(page, cdp, {width, height, ...insets}) {
+  await page.setViewportSize({width, height});
+  await cdp.send('Emulation.setSafeAreaInsetsOverride', {insets});
+  await page.waitForFunction(([w,h]) => innerWidth === w && innerHeight === h, [width,height]);
+}
+
+// A center tap alone misses intersections near the edges of the controls.
+async function checkLayout(page, screen, selector, count = selector.split(',').length) {
+  const rects = await page.locator(selector).evaluateAll(els => els.map(el => ({
+    name:el.id || el.getAttribute('aria-label'), ...el.getBoundingClientRect().toJSON()
+  })));
+  assert.equal(rects.length, count);
+  const {width, height, left, right, top, bottom} = screen;
+  for (const [i, a] of rects.entries()) {
+    assert.ok(a.width && a.height && a.left >= left && a.right <= width-right &&
+      a.top >= top && a.bottom <= height-bottom, a.name + ' outside safe area ' + JSON.stringify(a));
+    for (const b of rects.slice(0, i)) {
+      assert.ok(a.left >= b.right || b.left >= a.right || a.top >= b.bottom || b.top >= a.bottom,
+        a.name + ' overlaps ' + b.name + ' at ' + width + '×' + height);
+    }
+  }
+}
+
+// Fill the scoreboard without bots firing at the phone during gestures.
+async function joinPeer(origin, code, peers) {
+  const ws = new WebSocket(origin.replace('http:', 'ws:') + '/ws', {origin});
+  peers.push(ws);
+  const signal = AbortSignal.timeout(20000);
+  await once(ws, 'open', {signal});
+  ws.send(JSON.stringify({type:'enter', version:VERSION, code}));
+  const [welcome] = await once(ws, 'message', {signal});
+  assert.equal(JSON.parse(welcome).type, 'welcome');
+  ws.send(JSON.stringify({type:'loaded'}));
+  ws.send(JSON.stringify({type:'ready', value:true}));
+}
+
+// Coordinate taps exercise browser hit-testing even when another element
+// covers the target. Locator.tap() waits for that obstruction to go away.
+async function tapAt(page, selector, fromTop) {
+  const {x,y,width,height} = await page.locator(selector).boundingBox();
+  await page.touchscreen.tap(x + width/2, y + (fromTop ?? height/2));
+}
+
+async function holdSwitch(page, cdp) {
+  const button = page.locator('#nextGun');
+  const {x,y,width,height} = await button.boundingBox();
+  // Observe the timer on the page so protocol latency is excluded.
+  const timing = await button.evaluateHandle(el => {
+    const result = {};
+    el.addEventListener('pointerdown', () => {
+      const start = performance.now();
+      const observer = new MutationObserver(() => {
+        if (el.getAttribute('aria-expanded') === 'true') {
+          observer.disconnect();
+          result.elapsed = performance.now() - start;
+        }
+      });
+      observer.observe(el, {attributes:true, attributeFilter:['aria-expanded']});
+    }, {once:true, capture:true});
+    return result;
+  });
+  await cdp.send('Input.dispatchTouchEvent', {type:'touchStart', touchPoints:[{x:x+width/2,y:y+height/2}]});
+  try {
+    await page.locator('#guns').waitFor();
+  } finally {
+    await cdp.send('Input.dispatchTouchEvent', {type:'touchEnd', touchPoints:[]});
+  }
+  const {elapsed} = await timing.jsonValue();
+  await timing.dispose();
+  assert.ok(elapsed >= 295, 'drawer opened before the 300 ms hold');
+  assert.equal(await button.getAttribute('aria-expanded'), 'true');
+  assert.equal(await page.locator('#guns').isVisible(), true);
+}
+
+test('landscape touch controls, scoreboard and six-weapon drawer in a full room', async t => {
+  const server = createServer(), peers = [], errors = [];
+  attachMultiplayer(server, world);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  let browser;
+  t.after(async () => {
+    for (const ws of peers) ws.terminate();
+    await browser?.close();
+    await new Promise(resolve => server.close(resolve));
+  });
+  browser = await chromium.launch({
+    executablePath:process.env.CHROMIUM || (existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
+    chromiumSandbox:true, args:['--disable-3d-apis']
+  });
+  const page = await browser.newPage({viewport:{width:360,height:740}, hasTouch:true, isMobile:true});
+  const cdp = await page.context().newCDPSession(page);
+  page.setDefaultTimeout(20000);
+  page.on('pageerror', e => errors.push(e.message));
+  // Keep the browser chrome and the fullscreen retry button in the match menu.
+  await page.addInitScript(() => {
+    Element.prototype.requestFullscreen = async () => { throw new DOMException('Denied', 'NotAllowedError'); };
+  });
+  await page.goto(origin);
+  await page.locator('#rotate').waitFor();
+  await resize(page, cdp, notched);
+  await page.locator('#rotate').waitFor({state:'hidden'});
+  await checkLayout(page, notched, '#format,#volume,#nick,#enter,#practice,#help,#quality');
+  await page.selectOption('#format', 'collect');
+  await page.tap('#enter');
+  await page.locator('#ready:enabled').waitFor();
+  const lobby = '#format,#volume,#scope,#copy,#ready,#leave,#seats,#help,#quality';
+  await checkLayout(page, notched, lobby);
+  const code = new URL(await page.inputValue('#shareLink')).hash.slice(6);
+  await Promise.all(Array.from({length:7}, () => joinPeer(origin, code, peers)));
+  await page.waitForFunction(() => document.querySelectorAll('#seats [data-ready=true]').length === 7);
+  await resize(page, cdp, compact);
+  await checkLayout(page, compact, lobby);
+  await resize(page, cdp, notched);
+  await page.tap('#ready');
+  const hud = '#radar,#pad,#shield,#scores,#objective,#hint,#menu,#view,#jump,#aim,#duck,#fire,#ammo,#nextGun';
+  await page.locator('#hint').waitFor();
+  await checkLayout(page, notched, hud);
+  await page.locator('#game[data-phase=play]').waitFor();
+  await page.tap('#fire');
+  await page.waitForFunction(() => +document.querySelector('#mag').textContent < 24);
+  // The bottom of Fire previously covered the top edge of Reload.
+  await tapAt(page, '#ammo', 4);
+  await page.waitForFunction(() => document.querySelector('#mag').textContent === '24');
+  await holdSwitch(page, cdp);
+  await checkLayout(page, notched, '#guns button', 6);
+  // A fresh backdrop tap dismisses without activating the menu underneath.
+  await tapAt(page, '#menu');
+  assert.equal(await page.locator('#guns').isVisible(), false);
+  assert.equal(await page.locator('#overlay').isVisible(), false);
+  assert.equal(await page.textContent('#charge'), 'Kestrel');
+
+  await resize(page, cdp, compact);
+  await checkLayout(page, compact, hud);
+  await page.tap('#scores');
+  await page.locator('#table').waitFor();
+  assert.equal(await page.locator('#table > div').count(), 9);
+  // Tap the same physical point with the scoreboard open and closed.
+  await tapAt(page, '#aim');
+  assert.equal(await page.locator('#table').isVisible(), false);
+  assert.equal(await page.getAttribute('#aim', 'aria-pressed'), 'false');
+  await tapAt(page, '#aim');
+  assert.equal(await page.getAttribute('#aim', 'aria-pressed'), 'true');
+
+  const equipped = name => page.waitForFunction(name => document.querySelector('#charge').textContent === name &&
+    document.querySelector('#guns [aria-pressed=true]')?.getAttribute('aria-label') === name, name);
+  await page.tap('#nextGun');
+  await equipped('Swift');
+  assert.equal(await page.getAttribute('#nextGun', 'aria-expanded'), 'false');
+  assert.equal(await page.locator('#guns').isVisible(), false);
+  await holdSwitch(page, cdp);
+  const choices = await page.locator('#guns button').evaluateAll(buttons => buttons.map(b => b.getAttribute('aria-label')));
+  assert.deepEqual(choices, WEAPONS.map(g => g.name));
+  await checkLayout(page, compact, '#guns button', 6);
+  await page.getByRole('button', {name:'Bison'}).tap();
+  await equipped('Bison');
+  assert.equal(await page.getAttribute('#nextGun', 'aria-expanded'), 'false');
+  assert.equal(await page.locator('#guns').isVisible(), false);
+  await page.tap('#nextGun');
+  await equipped('Kestrel');
+
+  await page.tap('#menu');
+  const settings='#fullscreen,#resume,#camera,#mute,#instructions,#exit,#sensitivity,#loudness';
+  await checkLayout(page, compact, settings);
+  await resize(page, cdp, notched);
+  await checkLayout(page, notched, settings);
+  // Reproduce the extra 3D setting on this deliberately GPU-less machine.
+  await page.locator('#bounce').evaluate(el=>{el.hidden=false;});
+  await checkLayout(page, notched, settings+',#bounce');
+  await resize(page, cdp, compact);
+  await checkLayout(page, compact, settings+',#bounce');
+  await page.tap('#exit');
+  await page.locator('#home').waitFor();
+  assert.deepEqual(errors, []);
+});
