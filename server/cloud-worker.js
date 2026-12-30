@@ -21,11 +21,14 @@ const rowKey=code=>'v2/'+code;
 function save(room,base) {
   const {capacity,mode,seats,round,phase,deadline,activity,lastTick,at,match}=room;
   return JSON.stringify(checkpoint.pack({base,capacity,mode,round,phase,deadline,activity,lastTick,at,
-    seats:seats.map(s=>s && {...s,send:!!s.send}),match:match?.checkpoint() ?? null}))+'\n';
+    seats:seats.map(s=>s && {...s,send:!!s.send}),match:match?.checkpoint() ?? null},room.codec))+'\n';
 }
 function load(code,raw) {
-  const state=checkpoint.unpack(JSON.parse(raw));
+  const stored=JSON.parse(raw),state=checkpoint.unpack(stored);
   const room=Object.assign(new Room(code,world,state.at),state);
+  // An already connected socket may still run the previous Worker bundle.
+  // The room keeps its original journal format through every checkpoint.
+  room.codec=stored.codec || 1;
   room.polling=true;
   if (room.match) room.match=duel.createDuel(world,room.match);
   for (const s of room.seats) if (s) s.send=s.send ? connected : null;
@@ -168,11 +171,15 @@ function replay(code,row) {
   let result,previous=start;
   for (let k=reuse ? 0 : 1;k<lines.length;k++) {
     previous=room.at;
-    result=execute(room,JSON.parse(lines[k]));
+    result=execute(room,checkpoint.unpackCommand(JSON.parse(lines[k]),code));
   }
   // Only the revision crossing a threshold should attempt the checkpoint.
   // Later crossings retry if an earlier background write never completed.
-  const due=(row.version-base)%10===0 || Math.floor((room.at-start)/100)>Math.floor((previous-start)/100);
+  // The record and time budgets describe the same checkpoint. If the
+  // first compaction is still pending, crossing the other limit does not
+  // need another write until either budget reaches its next interval.
+  const interval=(at,version)=>Math.max(Math.floor((at-start)/100),Math.floor((version-base)/10));
+  const due=interval(room.at,row.version)>interval(previous,row.version-1);
   return {room,base,start,due,result};
 }
 async function compact(db,room,row,base) {
@@ -196,12 +203,18 @@ async function poll(db,command,ctx) {
   const now=Date.now();
   command.at=now;
   const record=JSON.stringify(command)+'\n';
+  // SELECT the encoding inside the same atomic append. Existing rooms
+  // continue to accept requests from sockets open across a deployment.
+  const tuple=checkpoint.packCommand(command);
+  const input=tuple!==command;
+  const value=input ? 'CASE WHEN instr(substr(state,1,48),\',"codec":2,\')>0 THEN ? ELSE ? END' : '?';
+  const args=input ? [JSON.stringify(tuple)+'\n',record] : [record];
   // One SQL command serializes writes. No read/compare/retry race on the hot path.
   const row=await db.prepare(
-    'UPDATE duel_rooms SET state = state || ?, version = version + 1, expires_at = ? '+
+    'UPDATE duel_rooms SET state = state || '+value+', version = version + 1, expires_at = ? '+
     'WHERE code = ? AND expires_at > ? AND length(state) < ? AND (? = 1 OR instr(state, ?) > 0) '+
     'RETURNING version, state, length(state) AS chars')
-    .bind(record,now+TTL,rowKey(code),now,MAX_LOG,command.enter ? 1 : 0,token || '').first();
+    .bind(...args,now+TTL,rowKey(code),now,MAX_LOG,command.enter ? 1 : 0,token || '').first();
   if (!row) {
     const old=await db.prepare('SELECT version, state, length(state) AS chars FROM duel_rooms WHERE code = ? AND expires_at > ?')
       .bind(rowKey(code),now).first();

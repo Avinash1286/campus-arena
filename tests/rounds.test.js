@@ -231,3 +231,17 @@ test('a rematch clears carried flags and scores only when every remaining seat i
   const expectedSeed=require('../server/duel').seedFor(room.code,room.round);
   assert.deepEqual(room.match.checkpoint(),createDuel(court,null,[1,2,3],'flags',[],expectedSeed).checkpoint());
 });
+
+test('fractional clocks never display an extra second on a new countdown',()=>{
+  const now=2000.216,room=new Room('ABCDEFGH',court,now,2,'solo');
+  for(let i=0;i<2;i++){
+    room.enter(()=>{},'Player '+i,null,now,'token'+i);
+    room.command(i,loaded,now);
+    room.command(i,ready,now);
+  }
+  assert.equal(room.phase,'countdown');
+  assert.equal(room.state(now).wait,3000);
+  assert.equal(room.state(now+1000).wait,2000);
+  assert.equal(room.state(now+2999.9).wait,1);
+  assert.equal(room.state(now+3000).wait,0);
+});

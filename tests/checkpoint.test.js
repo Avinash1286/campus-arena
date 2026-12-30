@@ -2,7 +2,7 @@
 
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {pack,unpack}=require('../server/checkpoint');
+const {pack,unpack,packCommand,unpackCommand}=require('../server/checkpoint');
 const {Room,inputOf}=require('../server/rooms');
 const {createDuel,REWIND,TICK_RATE}=require('../server/duel');
 const world=require('../dist/arena/world.json');
@@ -146,4 +146,28 @@ for (const mode of ['solo','teams']) test(mode+' restores a 21-tick rewind hit a
   assert.equal(game.peek()[0].score,1);
   if (mode==='teams') assert.deepEqual(game.snapshot().teamScores,[1,0]);
   assert.ok(roundTrip(snapshot(room)).match.feed.length);
+});
+
+test('single input journal tuples preserve flags, optional fields and pulse order',()=>{
+  const code='ABCDEFGH',token=crypto.randomUUID(),at=1_750_000_000_000;
+  const names=['sprint','fire','reload','jump','duck','aim','third'];
+  const flags=Object.fromEntries(names.map(k=>[k,false]));
+  const base={type:'input',round:4,seq:37,yaw:-.172314564,pitch:.3,forward:-1,right:.039,...flags};
+  for(let mask=0;mask<128;mask++){
+    const m={...base};
+    names.forEach((k,i)=>m[k]=!!(mask&(1<<i)));
+    if(mask&1)m.weapon=0;
+    if(mask&2)m.viewTick=0;
+    if(mask&4)m.pulses=mask&8 ? [[23,7,-.333,1.21,39,4],[26,3,1.22,0,41,0]] : [];
+    if(mask&16)m.seenEvent=213;
+    const command={code,token,actions:[m],at};
+    const row=packCommand(command);
+    assert.ok(Array.isArray(row));
+    assert.deepEqual(unpackCommand(JSON.parse(JSON.stringify(row)),code),command);
+  }
+  const ready={type:'ready',value:false};
+  for(const command of [{code,enter:true,at},...[[],[ready],[base,ready],[{type:'leave'}]].map(actions=>({code,token,actions,at}))]){
+    assert.equal(packCommand(command),command);
+    assert.equal(unpackCommand(command,code),command);
+  }
 });

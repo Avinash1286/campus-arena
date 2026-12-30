@@ -62,7 +62,7 @@ async function service(t,ctx) {
   const enter = options => post({messages: [{type: 'enter', version: 2, ...options}]});
   const send = ({code, token}, ...messages) => post({code, token, messages});
   const poll = async (...args) => (await send(...args)).at(-1);
-  return {env,fetch,post,enter,send,poll};
+  return {env,fetch,post,enter,send,poll,db};
 }
 
 test('D1 polling preserves a duel through racing updates, pauses and rejoining', async t => {
@@ -318,4 +318,41 @@ test('warm and newly started Workers agree on every pose and event across checkp
     assert.deepEqual((await res.json()).messages,[expected]);
   }
   assert.ok(env.checkpoints>=initial+5);
+});
+
+test('open rooms retain their old journal across a deployment while fresh rooms use compact input',async t=>{
+  const {db,env,enter,poll}=await service(t);
+  let now=1_750_000_000_000;
+  t.mock.method(Date,'now',()=>now);
+  const rooms=[];
+  for (const codec of [1,2]) {
+    const [host]=await enter({create:true,capacity:2}),{code}=host;
+    // Before the first join, lobby records for both formats are identical.
+    if (codec===1) db.prepare('UPDATE duel_rooms SET state=replace(state,?,?) WHERE code=?')
+      .run('"codec":2','"codec":1','v2/'+code);
+    const [guest]=await enter({code});
+    for(const peer of [host,guest])await poll(peer,{type:'loaded'},{type:'ready',value:true});
+    rooms.push({codec,host,guest});
+  }
+  now+=3100;
+  for(const room of rooms){
+    const start=await poll(room.host);
+    assert.equal(start.phase,'play');
+    room.round=start.round;
+  }
+  for(let seq=1;seq<=13;seq++) {
+    now+=43;
+    for (const {codec,host,guest,round} of rooms) {
+      const m={type:'input',round,seq,forward:.25,right:0,yaw:0,pitch:0,weapon:0,pulses:[]};
+      const reply=await poll(host,m);
+      assert.equal(reply.phase,'play');
+      const lines=env.lastAppend.state.trimEnd().split('\n');
+      assert.equal(JSON.parse(lines[0]).codec,codec);
+      const action=JSON.parse(lines.at(-1));
+      assert.equal(Array.isArray(action),codec===2);
+      if(codec===1)assert.equal(action.actions[0].seq,seq);
+      assert.equal((await poll(guest)).phase,'play');
+    }
+  }
+  assert.ok(env.checkpoints>=10);
 });

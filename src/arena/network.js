@@ -64,7 +64,7 @@ const ArenaNetwork=(()=>{
   // Some hosted environments allow a persistent same-origin connection.
   // The first join and all room changes still work over HTTP. The stream
   // carries ordered request IDs so a late reply cannot overwrite a new one.
-  function inputStream() {
+  function inputStream(failed,healthy) {
     if (typeof WebSocket==='undefined') return null;
     let socket;
     try {
@@ -72,15 +72,16 @@ const ArenaNetwork=(()=>{
       url.protocol=url.protocol==='https:' ? 'wss:' : 'ws:';
       socket=new WebSocket(url);
     } catch {return null;}
-    let index=0,closed=false;
+    let index=0,closed=false,replies=0;
     const waiting=new Map();
-    const close=()=>{
+    const close=(intentional=false)=>{
       if (closed) return;
       closed=true;clearTimeout(openTimer);
       for(const finish of waiting.values()) finish(null);
       waiting.clear();
       socket.onclose=socket.onerror=socket.onmessage=null;
       try {socket.close();} catch {}
+      if (intentional!==true) failed(replies);
     };
     const openTimer=setTimeout(close,3500);
     socket.onopen=()=>clearTimeout(openTimer);
@@ -92,11 +93,12 @@ const ArenaNetwork=(()=>{
         const finish=waiting.get(data.id);
         if (!finish) return;
         waiting.delete(data.id);
+        if(data.status===200 && ++replies===5)healthy();
         finish({ok:data.status===200,status:data.status,json:async()=>data});
       } catch {close();}
     };
     return {
-      close,
+      close:()=>close(true),
       get active(){return !closed && socket.readyState===1;},
       request(session,messages) {
         if (!this.active || socket.bufferedAmount>8192) return null;
@@ -120,6 +122,19 @@ const ArenaNetwork=(()=>{
     let started=-1e5, inflight=0, phase='lobby', block=false, urgent=false, nextTry=0;
     let previousFire=false,lastWeapon=-1,stream,roster=8,triggerAt=-1e5;
     const clock=meter('Edge'),retried=new WeakSet();
+    let reconnectTimer,reconnects=0;
+    let rescueAt=Infinity,rescuing=false,acked=0;
+    // Keep the current seat and round over HTTP while a new socket opens.
+    // Spread retries across the room. A blocked socket should settle into
+    // an inexpensive probe, not trigger a second welcome or fresh token.
+    function connectStream(seat) {
+      if(stopped)return;
+      stream=inputStream(replies=>{
+        if(stopped)return;
+        const pause=Math.min(30000,(replies?480:1800)*2**Math.min(6,reconnects++));
+        reconnectTimer=setTimeout(()=>connectStream(seat),pause+(seat||0)*59);
+      },()=>{reconnects=0;});
+    }
     const http=(messages,keepalive=false)=>fetch('/api/duel',{
       method:'POST',headers:{'Content-Type':'application/json'},cache:'no-store',keepalive,
       signal:AbortSignal.timeout(5200),body:JSON.stringify({...credentials,messages})
@@ -135,6 +150,12 @@ const ArenaNetwork=(()=>{
       if (!keepalive && stream?.active && (!messages.length || messages[0].type==='input' || playAction(messages[0]))) {
         const response=await stream.request(credentials,messages);
         if (response || stopped) return response;
+        // The next prediction already carries every unacknowledged tap in
+        // its live window. Drain superseded movement before sending that
+        // prediction, so old HTTP retries cannot occupy every slot.
+        const old=messages[0];
+        if (pending && (!old || (old.type==='input' && old.round===pending.round &&
+          old.seq<pending.seq && Array.isArray(old.pulses) && Array.isArray(pending.pulses)))) return null;
       }
       return http(messages,keepalive);
     }
@@ -144,8 +165,10 @@ const ArenaNetwork=(()=>{
       // A small match can take advantage of 30 updates/s with a warm
       // stream. Share the room write budget as more players join. Ease off
       // before the three outstanding updates can form a request queue.
-      const cadence=!stream?.active || roster>5 ? 48 : roster>3 ? 40 : 34;
-      const gap=phase==='play' ? Math.max(cadence,Math.min(160,(clock.stats.rtt||120)/2.75)) :
+      const {rtt,jitter}=clock.stats;
+      const base=roster>5 ? roster*7 : roster>3 ? 40 : 34;
+      const cadence=stream?.active ? base : Math.max(52,base+12);
+      const gap=phase==='play' ? Math.max(cadence,Math.min(160,((rtt||120)+Math.min(100,jitter))/2.75)) :
         phase==='countdown' ? 110 : phase==='paused' ? 330 : 580;
       const now=performance.now();
       const due=immediate || control.length ? 0 : started+(urgent ? 10 : gap);
@@ -153,14 +176,22 @@ const ArenaNetwork=(()=>{
       if (delay>1) { timer=setTimeout(schedule.bind(null,false),delay);return; }
       const fast=playAction(control[0]);
       const limit=phase==='play' && (!control.length || fast) ? (urgent || fast?4:3) : 1;
-      if (inflight>=limit) return;
+      if (inflight>=limit) {
+        // A full pipeline can otherwise outlive a pending pulse. Send one
+        // current prediction over HTTP per reply gap, on the same seat.
+        if (phase!=='play' || (control.length && !fast) || rescuing || !Number.isFinite(rescueAt) ||
+            !pending?.pulses?.some(p=>p[0]>acked)) return;
+        if (now+1<rescueAt) {timer=setTimeout(schedule,rescueAt-now);return;}
+        flush(true);return;
+      }
       flush();
     }
-    async function flush() {
+    async function flush(rescue=false) {
+      if (rescue) {rescuing=true;rescueAt=Infinity;}
       // Never wait for three outstanding movement replies before a throw.
       // Gameplay commands carry the round and a life or tick to limit retries.
       const fast=playAction(control[0]);
-      const commands=control.splice(0,fast?1:10);
+      const commands=rescue?[]:control.splice(0,fast?1:10);
       const serial=commands.length && !fast;
       if (serial) block=true;
       const data=commands.length ? commands : pending ? [pending] : [];
@@ -171,10 +202,11 @@ const ArenaNetwork=(()=>{
       inflight++;
       if (!block) schedule();
       try {
-        const result=await post(data);
-        if (stopped) return;
+        const result=await (rescue ? http(data) : post(data));
+        if (stopped || !result) return;
         answered=true;
         if (!result.ok) {
+          if (rescue) return;
           if (fast && [409,503].includes(result.status)) return retryAction(data[0]);
           if (![409,503].includes(result.status) || ++failures>4) throw Error();
           if (commands.length) control.unshift(...commands);
@@ -189,12 +221,13 @@ const ArenaNetwork=(()=>{
           const msg=ArenaWire.expand(packet);
           if (msg.type==='welcome') {
             credentials={code:msg.code,token:msg.token};
-            if (msg.stream) stream=inputStream();
+            if (msg.stream) connectStream(msg.id);
             rejoin=null;
           }
           if (msg.type==='state') {
             if (msg.revision<=revision) continue;
             revision=msg.revision;phase=msg.phase;
+            acked=msg.ack || 0;rescueAt=performance.now()+430;
             if (msg.peers) roster=msg.peers.filter(p=>p?.connected).length;
             if (phase!=='play') {pending=null;previousFire=false;triggerAt=-1e5;}
             clock.tick(sent);
@@ -204,9 +237,11 @@ const ArenaNetwork=(()=>{
       } catch {
         // A lost HTTP response may have committed. Retry this exact action
         // once. Round, life and view tick stay bound to the original press.
+        if (rescue) return;
         if (fast && !answered) retryAction(data[0]);
         else if (!stopped && (serial || ++failures>=2 || !credentials.token)) channel.lost();
       } finally {
+        if (rescue) rescuing=false;
         inflight--;if (serial) block=false;
         schedule();
       }
@@ -235,11 +270,11 @@ const ArenaNetwork=(()=>{
           }
           urgent ||= data.jump || data.reload || lastWeapon!==data.weapon;
           previousFire=data.fire;lastWeapon=data.weapon;
-          if (urgent) schedule();
+          if (urgent || (inflight>=3 && !rescuing && data.pulses?.length)) schedule();
         } else {control.push(data);schedule(true);}
       },
       close(leaving) {
-        stopped=true;clearTimeout(timer);stream?.close();
+        stopped=true;clearTimeout(timer);clearTimeout(reconnectTimer);stream?.close();
         if (leaving) rejoin=null;
         if (leaving && credentials.token) post([{type:'leave'}],true).catch(()=>{});
       }

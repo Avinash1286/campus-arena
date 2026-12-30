@@ -271,7 +271,10 @@ class Room {
     if (changed || (this.deadline && now-(this.lastBroadcast || 0)>120)) this.broadcast(now);
   }
   state(now) {
-    return {type:'state',phase:this.phase,wait:Math.max(0,this.deadline-now),
+    // Fractional server clocks can produce 3000.0000000000005 at the
+    // start of a countdown. The HUD rounds seconds up, so send whole ms.
+    const wait=now<this.deadline ? Math.max(1,Math.round(this.deadline-now)) : 0;
+    return {type:'state',phase:this.phase,wait,
       round:this.round,capacity:this.capacity,mode:this.mode,match:this.match?.snapshot() || null,
       peers:this.seats.map(s=>s && ({name:s.name,connected:!!s.send,ready:s.ready,loaded:s.loaded}))};
   }

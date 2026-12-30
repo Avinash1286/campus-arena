@@ -189,3 +189,111 @@ test('busy action retries stay bounded while normal movement succeeds', {timeout
   assert.equal(retries,2);
   assert.equal(lost,0);
 });
+
+test('a dropped socket upgrades again on the same seat and retires retries on leave', {timeout:10000}, async t=>{
+  const accepted=[],pending=[],seen=[],http=[];
+  let joins=0,rev=0,firstSocket;
+  const endpoint=await open(t,async req=>{
+    accepted.push(req);
+    return Response.json({messages:[{type:'state',phase:'play',revision:++rev}]});
+  });
+  class Client extends WebSocket {
+    constructor(...args) {
+      super(...args);
+      if(!firstSocket) firstSocket=this;
+      pending.push(this);
+    }
+  }
+  const ctx={WebSocket:Client,URL,location:{href:endpoint},performance,AbortSignal,
+    setTimeout,clearTimeout,ArenaWire,async fetch(_,options) {
+      const data=JSON.parse(options.body),action=data.messages[0];
+      const welcome=action?.type==='enter';
+      if(welcome)joins++;
+      else http.push(data);
+      return Response.json({messages:[...(welcome?[{...key,type:'welcome',id:1,stream:true}]:[]),
+        {type:'state',phase:'play',revision:++rev}]});
+    }};
+  const channel=vm.runInNewContext(network+';ArenaNetwork.edge()',ctx);
+  channel.receive=p=>seen.push(p);
+  channel.lost=()=>assert.fail('a stream drop should preserve the original HTTP seat');
+  channel.open({type:'enter',create:true,version:2});
+  t.after(()=>channel.close(false));
+  while(accepted.length<5)await delay(15);
+  firstSocket.terminate();
+  while(channel.stats.stream)await delay(15);
+  channel.send({type:'input',round:1,seq:7,weapon:0,fire:true,pulses:[[7,1,0,0,18,0]]});
+  while(!http.some(r=>r.messages[0]?.seq===7))await delay(15);
+  while(!channel.stats.stream)await delay(15);
+  channel.send({type:'input',round:1,seq:53,weapon:0,fire:true,pulses:[[53,1,0,0,64,0]]});
+  while(!accepted.some(r=>r.messages[0]?.seq===53))await delay(15);
+  assert.equal(joins,1);
+  assert.equal(pending.length,2);
+  assert.equal(seen.filter(m=>m.type==='welcome').length,1);
+  assert.ok([...accepted,...http].every(r=>r.token===key.token&&r.code===key.code));
+  assert.deepEqual(accepted.filter(r=>r.messages[0]?.fire).map(r=>r.messages[0].seq),[53]);
+  pending.at(-1).terminate();
+  while(channel.stats.stream)await delay(15);
+  channel.close(true);
+  await delay(680);
+  assert.equal(pending.length,2,'no resurrection after leaving');
+  assert.equal(http.at(-1).messages[0].type,'leave');
+});
+
+test('a stalled stream releases movement slots for the newest live pulses and preserves discrete commands',async()=>{
+  for(const kind of ['input','throw','pingMark','legacy','queued']) {
+    let now=0,latest,rescue;
+    const queue=[],ws=[],posts=[];
+    const control={type:'throw',round:1,yaw:0,pitch:0,life:0};
+    const later=(run,ms)=>{const task={at:now+ms,run};queue.push(task);return task;};
+    async function until(end) {
+      for(;;) {
+        for(let k=0;k<12;k++)await Promise.resolve();
+        queue.sort((a,b)=>a.at-b.at);
+        if(!queue.length || queue[0].at>end)break;
+        const task=queue.shift();now=task.at;
+        if(!task.cancelled)task.run();
+      }
+      now=end;
+    }
+    class Stalled {
+      readyState=1;bufferedAmount=0;
+      constructor(){later(()=>this.onopen?.(),1);}
+      send(raw){ws.push(JSON.parse(raw).messages[0]);}
+      close(){this.readyState=3;}
+    }
+    const ctx={URL,WebSocket:Stalled,location:{href:'https://test.invalid'},ArenaWire,AbortSignal,
+      performance:{now:()=>now},setTimeout:later,clearTimeout:t=>{if(t)t.cancelled=true;},
+      async fetch(_,req) {
+        const [m]=JSON.parse(req.body).messages;
+        if(m.type==='enter')return {ok:true,json:async()=>({messages:[{...key,type:'welcome',stream:true},
+          {type:'state',phase:'play',revision:1}]})};
+        posts.push(m);return new Promise(()=>{}); // HTTP replies remain stalled too.
+      }};
+    const ch=vm.runInNewContext(network+';ArenaNetwork.edge()',ctx);
+    ch.receive=()=>{};ch.lost=()=>assert.fail('Unexpected reconnect');
+    ch.open({type:'enter',version:2,create:true});
+    const pulses=[];
+    for(let seq=1;seq<=73;seq++) {
+      await until(2+(seq-1)*1000/60);
+      const fire=seq>=17 && (seq-17)%4===0;
+      if(fire && (seq!==17 || kind==='input' || kind==='queued'))pulses.push([seq,1,0,0,42,1]);
+      latest={type:'input',seq,round:1,weapon:1,yaw:0,pitch:0,forward:0,right:0,fire,pulses:pulses.slice(-10)};
+      if(seq===17 && kind==='legacy')delete latest.pulses;
+      if(seq===17 && (kind==='throw' || kind==='pingMark'))
+        latest={type:kind,round:1,yaw:0,pitch:0,...(kind==='throw'?{life:0}:{viewTick:42})};
+      if(seq===24 && kind==='queued')ch.send(control);
+      if(seq===26)rescue={...latest,fire:true}; // merge retains the trigger edge
+      ch.send(latest);
+    }
+    assert.equal(ws.length,4);assert.ok(ws.slice(0,3).every(m=>m.type==='input' && !m.fire));
+    assert.deepEqual(posts,[rescue]);
+    await until(1211); // Oldest request sent at 10 ms, stream timeout at 1210.
+    if(kind==='queued'){
+      assert.deepEqual(posts,[rescue,control]);
+      await until(1279); // Resume at the eight-seat HTTP cadence after the toss.
+      assert.deepEqual(posts,[rescue,control,latest]);
+    }
+    else assert.deepEqual(posts,kind==='input'?[rescue,latest]:[rescue,ws[3],latest],kind);
+    ch.close(false);
+  }
+});
