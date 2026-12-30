@@ -133,3 +133,26 @@ test('when both flags are stolen the carrier heads home while a teammate interce
   assert.equal(result.players[1].points,1);
   sim.channel.close();
 });
+
+for (const bots of [5,7]) test('a Pro carrier prioritizes the run home with '+bots+' bots',async()=>{
+  const sim=await practice('flags',bots,2);
+  const [lime,ember]=sim.match.markers.flags;
+  // Start with a live opponent in view. Other squad members are away so
+  // a carrier cannot rely on a nearby teammate clearing the lane first.
+  for(let i=2;i<=bots;i++)sim.match.setAway(i,true);
+  const [defender,runner]=sim.match.peek();
+  Object.assign(defender,{x:lime.x+12,z:lime.z-58,protection:0});
+  Object.assign(runner,{x:lime.x,z:lime.z,yaw:0,protection:0});
+  const goal={x:ember.x,z:ember.z};
+  sim.advance(1);
+  assert.equal(lime.carrier,1);
+  const running=sim.advance(hz);
+  assert.equal(running.players[1].sprint,true);
+  assert.equal(running.players[1].shots,0);
+  const result=sim.advance(hz*2.25);
+  assert.equal(result.teamScores[1],1);
+  assert.equal(result.players[1].points,1);
+  assert.ok(Math.hypot(result.players[1].x-goal.x,result.players[1].z-goal.z)<12);
+  assert.equal(lime.home,true);
+  sim.channel.close();
+});

@@ -87,6 +87,9 @@ function practiceChannel() {
     const axis=[(b.x-a.x)/d,(b.y-a.y)/d,(b.z-a.z)/d];
     return trace(walker,map,a,axis,d)>=d-.05;
   };
+  // In large Pro flag games the defenders can stop an entire wave in
+  // the open court. Push together, then fall back when a flag is taken.
+  const pushFlags=()=>mode==='flags' && strength===2 && count>=6;
   function destination(p,i,tick) {
     const {markers}=game,slot=i>>1;
     if (mark?.until>tick && p.team===players[0].team && mode==='teams') return mark;
@@ -97,7 +100,7 @@ function practiceChannel() {
       if(rival.carrier===i) return home.home || count>=4 ? bases[p.team] : home;
       if(!home.home && (slot<2 || rival.carrier>=0)) return home;
       if(rival.carrier>=0) return slot===1 ? home : rival;
-      if(slot===1 && count>=6) return {...home,z:home.z+(p.team?14:-14)};
+      if(slot===1 && count>=6 && !pushFlags()) return {...home,z:home.z+(p.team?14:-14)};
       return rival;
     }
     if(mode==='posts' || mode==='shift') {
@@ -126,7 +129,8 @@ function practiceChannel() {
       const range=Math.hypot(t.x-p.x,t.z-p.z),sight=visible(p,t);
       const attention=j===0 && tick<300 && count>=4 && strength<2 ? 82:0;
       const carrier=game.markers.flags[p.team]?.carrier===j;
-      const score=(sight?700:0)-range+(j===original?19:0)+(carrier?75:0)-attention;
+      const priority=carrier ? (pushFlags()?8:75) : 0;
+      const score=(sight?700:0)-range+(j===original?19:0)+priority-attention;
       if(score>best) {best=score;agent.enemy=j;agent.sight=sight;}
     }
     const enemy=players[agent.enemy],seen=enemy && agent.sight;
@@ -147,7 +151,11 @@ function practiceChannel() {
     const agent=agents[i],p=players[i];
     if(p.respawn) {agent.seen=false;agent.path=null;agent.enemy=-1;return null;}
     if(tick%14===(i-1)*2)plan(agent,p,i,tick);
-    const enemy=players[agent.enemy],target=agent.path;
+    // Turn for home as soon as the flag changes hands. Once a plan is
+    // available follow its waypoints, keeping fire off for a full sprint.
+    const running=pushFlags() && game.markers.flags[1-p.team].carrier===i;
+    const target=running && agent.goal!==bases[p.team] ? bases[p.team] : agent.path;
+    const enemy=running ? null : players[agent.enemy];
     if(!target)return null;
     const seen=agent.seen && enemy && !enemy.respawn && !enemy.protection;
     // Re-sample the opponent instead of matching every direction change.

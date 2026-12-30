@@ -124,7 +124,25 @@ const ModelSpace=(()=>{
       box([0,-.5,0],w,1,d,color,r);
       space=saved;
     }
-    return {box,loft,ball,tube,strap,use,vertices,indices};
+    // Smooth normals on an irregular grid. Columns and rows can be spaced
+    // independently so narrow features retain detail without new draw calls.
+    function patch(rows,closed=false) {
+      const start=vertices.length/11,n=rows[0].length;
+      const tangent=(a,b,c)=>add(unit(sub(b,a)),unit(sub(c,b)));
+      for(let j=0;j<rows.length;j++)for(let i=0;i<n;i++){
+        const row=rows[j],p=row[i];
+        const next=closed?(i+1)%n:Math.min(n-1,i+1);
+        const prev=closed?(i+n-1)%n:Math.max(0,i-1);
+        const right=tangent(row[prev],p,row[next]);
+        const up=tangent((rows[j-1]||row)[i],p,(rows[j+1]||row)[i]);
+        vertex(p,cross(right,up),p[3],space);
+        if(j && next!==i) {
+          const a=start+j*n+i,b=start+j*n+next;
+          quad(a-n,b-n,b,a);
+        }
+      }
+    }
+    return {patch,box,loft,ball,tube,strap,use,vertices,indices};
   }
   const paint=(c,m=0)=>[...hex(c),m];
   return {ZERO,RIGHT,UP,FORWARD,PI,add,scale,sub,dot,cross,unit,mix,frame,vector,point,mul,pose,limb,joint,hex,mesh,paint};
@@ -407,39 +425,121 @@ const ArenaPeople=(()=>{
     plate=paint('141c24',2),heel=paint('0f171d',2),shell=paint('333c43',2),stitch=paint('77827f'),
     gold=paint('b88d56',1),buckle=paint('596264',1),jersey=paint('ffffff',4),mark=paint('9caaa3',4);
   const side=[-1,1];
-  function head(g) {
-    const {loft,ball,box,strap,tube}=g;
-    // Temples, cheekbones and the angle of the jaw are a single smooth shell.
-    loft(ZERO,[[-.729,.112,.105,0,.354],[-.69,.247,.276,0,.206],
-      [-.575,.386,.441,0,.069],[-.428,.458,.535,0,.008],[-.266,.492,.607],
-      [-.135,.536,.622],[-.012,.54,.584],[.173,.551,.647],[.356,.567,.661],
-      [.495,.516,.623],[.634,.422,.512],[.71,.25,.323],[.752,.02,.03]],skin,32,null,
-      ([x,y,z],a,i)=>{
-        if(z>.25 && i<=7) {
-          // Flatten the plane of the brow, inset the orbits, and form a chin.
-          const d=Math.abs(x);
-          const orbital=Math.exp(-(((d-.224)/.136)**2)-((y+.006)/.084)**2);
-          z+=.064*d-.047*orbital;
-          if(i<=3)z+=.032;
-        }
-        return [x,y,z];
+  // Cross sections of the mandible and skull. Each row stores height, half
+  // width and the unsculpted front and rear depths in head coordinates.
+  const profiles=[
+    [-.736,.012,.356,.334],[-.72,.162,.458,.211],[-.682,.251,.506,.072],
+    [-.623,.337,.542,-.158],[-.556,.411,.547,-.316],[-.496,.456,.562,-.391],
+    [-.408,.477,.574,-.464],[-.318,.492,.591,-.535],[-.237,.507,.603,-.58],
+    [-.136,.535,.612,-.623],[-.062,.544,.601,-.63],[.022,.54,.611,-.636],
+    [.114,.547,.634,-.649],[.201,.545,.601,-.654],[.355,.543,.591,-.659],
+    [.495,.511,.565,-.618],[.634,.422,.512,-.512],[.71,.25,.323,-.323],[.752,.017,.03,-.03]
+  ];
+  function sculpt(g,distant) {
+    // Spend the extra rows in the centre of the face. Lips, nostrils, the
+    // bridge and eyelids share triangles with the cheek and jaw planes.
+    const levels=distant
+      ? [-.735,-.678,-.572,-.448,-.409,-.366,-.303,-.225,-.166,-.077,-.01,.086,.19,.357,.61,.742]
+      : [-.736,-.72,-.682,-.623,-.556,-.503,-.474,-.458,-.44,-.427,-.416,-.41,
+        -.403,-.392,-.379,-.361,-.325,-.282,-.258,-.242,-.232,-.221,-.206,-.185,
+        -.161,-.13,-.092,-.071,-.051,-.037,-.022,-.004,.014,.032,.046,.068,.093,
+        .119,.161,.202,.355,.495,.634,.71,.752];
+    const angles=distant?[0,.21,.424,.775,1.21,1.57,2.05,2.59,PI]
+      : [0,.047,.091,.133,.172,.211,.26,.313,.377,.442,.511,.586,.674,.773,.887,
+        1.006,1.154,1.331,PI/2,1.845,2.11,2.38,2.646,2.911,PI];
+    const bell=(x,r)=>Math.exp(-((x/r)**2));
+    const ramp=(a,b,t)=>{const u=Math.min(1,Math.max(0,(t-a)/(b-a)));return u*u*(3-2*u);};
+    const tint=(a,b,t)=>[a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1]),a[2]+t*(b[2]-a[2]),a[3]];
+    const grid=levels.map(y=>{
+      const i=Math.max(1,profiles.findIndex(p=>p[0]>=y)),a=profiles[i-1],b=profiles[i];
+      const u=(y-a[0])/(b[0]-a[0]),value=k=>a[k]+u*(b[k]-a[k]);
+      const width=value(1),front=value(2),back=value(3);
+      const row=angles.map(angle=>{
+        const d=width*Math.sin(angle),c=Math.cos(angle);
+        let z=(front+back+(front-back)*c)*.5;
+        if(c<0 || y>.24)return [d,y,z,skin];
+        // Broad planes over the cheekbones, tapering in toward the temples.
+        const fade=ramp(0,.55,c);
+        z+=.098*c*(1-c*c)*ramp(-.736,-.55,y);
+        z+=fade*(.058*bell(d-.319,.153)*bell(y+.147,.124)
+          -.022*bell(d-.338,.124)*bell(y+.344,.147)
+          +.048*bell(d,.162)*bell(y+.597,.081)
+          -.017*bell(d,.139)*bell(y+.496,.031));
+        let pigment=skin;
+        // The orbit wraps around the eye. The cheek blends into the lower lid.
+        const orbital=bell(d-.213,.134);
+        z+=fade*orbital*(.035*bell(y-.09,.047)-.043*bell(y+.007,.074));
+        const socket=bell(d-.212,.117);
+        const eyeDepth=.595-.35*(d-.204)-2.32*(d-.204)**2-2.53*(y+.007)**2;
+        const socketWeight=ramp(.154,.085,Math.abs(d-.212))*ramp(.084,.031,Math.abs(y+.007));
+        z+=(eyeDepth-z)*socketWeight;
+        z+=socket*(.012*bell(y-.031,.013)+.011*bell(y+.047,.013)-.009*bell(y-.048,.012));
+        // Glabella, narrow bridge, tip, wings and recessed nostrils.
+        const bridge=.121*bell(y+.111,.184)+.082*bell(y+.182,.057);
+        z+=bridge*bell(d,.073+.015*bell(y-.083,.075))*ramp(-.283,-.207,y);
+        const nostril=bell(d-.075,.027)*bell(y+.232,.012);
+        z+=.095*bell(d-.093,.048)*bell(y+.21,.034)-.017*nostril;
+        z+=.039*bell(d,.037)*bell(y+.25,.022);
+        pigment=tint(pigment,shade,.96*nostril);
+        // Philtrum, upper lip peaks, mouth crease, lower lip and chin hollow.
+        const mouth=1-ramp(.087,.193,d);
+        const curve=(.005*bell(d,.035)-.008*bell(d-.157,.051))*bell(y+.41,.061);
+        const upper=bell(y+.39+.006*bell(d,.033),.022),lower=bell(y+.437,.022);
+        const seam=bell(y+.41,.006)*mouth;
+        z+=.013*bell(d-.037,.026)*bell(y+.313,.055)
+          +mouth*(.04*upper+.046*lower-.015*seam+.012*bell(y+.39,.117));
+        z-=.009*bell(d-.126+.36*(y+.245),.024)*bell(y+.332,.081);
+        pigment=tint(pigment,lip,.79*upper*mouth);
+        pigment=tint(pigment,tan,.89*lower*mouth);
+        pigment=tint(pigment,[.25,.109,.091,3],.88*seam);
+        return [d,y+curve,z,pigment];
       });
-    loft([0,0,.55],[[-.267,.067,.058,0,.051],[-.212,.127,.103,0,.099],
-      [-.165,.095,.129,0,.127],[-.092,.068,.094,0,.111],[.093,.055,.078,0,.033],
-      [.165,.024,.023,0,.007]],skin,14);
+      return [...row,...row.slice(1,-1).reverse().map(([x,y,z,c])=>[-x,y,z,c])];
+    });
+    g.patch(grid,true);
+    // Conform the eyes and brows directly to the triangulated skin. The iris
+    // stays on the same axis used by the aiming pose at both detail levels.
+    function depth(x,y) {
+      const d=Math.abs(x),j=levels.findIndex(level=>level>=y);
+      const at=k=>{
+        const row=grid[k],i=row.findIndex(p=>p[0]>=d);
+        if(i<1)return row[0][2];
+        const a=row[i-1],b=row[i];
+        return a[2]+(b[2]-a[2])*(d-a[0])/(b[0]-a[0]);
+      };
+      const f=(y-levels[j-1])/(levels[j]-levels[j-1]);
+      return at(j-1)*(1-f)+at(j)*f;
+    }
     for(const s of side) {
-      ball([s*.094,-.211,.665],.107,.084,.119,skin,9);
-      ball([s*.069,-.235,.702],.048,.022,.054,shade,8);
+      // Taper the corners of the opening and shade the iris under the lid.
+      const xs=distant?[-1,-.48,-.25,0,.25,.48,1]
+        :[-1,-.79,-.58,-.465,-.397,-.308,-.217,-.119,0,.127,.201,.286,.36,.426,.55,.79,1];
+      const eyelids=distant?[-1,0,1]:[-1,-.79,-.47,-.19,.12,.4,.68,.86,1];
+      const reverse=values=>s>0?values:[...values].reverse();
+      g.patch(eyelids.map(v=>reverse(xs).map(u=>{
+        const d=.204+.105*u,y=-.007+.009*u+(.029*v+.002)*(1-.98*u*u);
+        const r=Math.hypot(d-.204,y+.007);
+        let c=tint(tint(eye,brow,.14),iris,1-ramp(.033,.041,r));
+        c=tint(c,heel,1-ramp(.016,.022,r));
+        c=tint(c,eye,bell(d-.192,.006)*bell(y-.001,.007));
+        c=tint(c,brow,.92*ramp(.63,1,v)+.42*ramp(-.68,-1,v));
+        return [s*d,y,depth(d,y)+.004,c];
+      })));
+      const ridge=distant?[.086,.113,.17,.223,.308,.376]:[.076,.092,.116,.153,.183,.217,.253,.288,.326,.357,.388];
+      g.patch((distant?[-1,1]:[-1,-.5,.48,1]).map(v=>reverse(ridge).map(d=>{
+        const crown=.073+.022*bell(d-.253,.112)-.016*bell(d-.093,.065);
+        const radius=.003+.022*ramp(.074,.106,d)*ramp(.391,.234,d);
+        const y=crown+radius*v;
+        return [s*d,y,depth(d,y)+(distant?.014:.008),tint(brow,hair,.45*(1-v))];
+      })));
+    }
+  }
+  function head(g,distant) {
+    const {loft,ball,box,strap,tube}=g;
+    sculpt(g,distant);
+    for(const s of side) {
       ball([s*.539,-.097,-.01],.176,.355,.205,skin,12,[0,0,-s*.14]);
       ball([s*.593,-.097,.048],.075,.196,.136,tan,9,[0,0,-s*.16]);
-      ball([s*.268,-.156,.517],.315,.241,.139,skin,12,[s*.37]);
-      ball([s*.226,-.008,.556],.218,.079,.09,eye,13,[s*.54,0,s*.12]);
-      ball([s*.204,-.007,.595],.087,.086,.044,iris,12,[s*.39]);
-      ball([s*.201,-.003,.614],.04,.053,.016,heel,8);
-      ball([s*.186,.008,.623],.016,.016,.008,eye,7);
-      ball([s*.222,.038,.565],.267,.045,.087,tan,11,[s*.5,0,s*.09]);
-      ball([s*.228,.077,.586],.26,.045,.071,brow,12,[s*.47,0,s*.109]);
-      ball([s*.381,.075,.497],.095,.032,.046,brow,8,[s*.63,0,-s*.25]);
       ball([s*.523,.109,.144],.093,.355,.156,hair,9);
       // Over-ear sports headset and an adjustable headband.
       ball([s*.591,-.043,-.079],.215,.51,.396,heel,14);
@@ -453,10 +553,6 @@ const ArenaPeople=(()=>{
     strap([.671,-.062,-.041],[.595,-.32,.406],.031,.032,plate,.004);
     strap([.592,-.32,.406],[.262,-.365,.681],.032,.032,buckle,.006);
     ball([.224,-.369,.683],.159,.083,.082,heel,10,[.48,0,-.062]);
-    ball([0,-.411,.578],.332,.048,.078,lip,14);
-    ball([0,-.448,.571],.276,.061,.079,tan,13);
-    ball([0,-.427,.611],.287,.012,.018,shade,11);
-    ball([0,-.592,.494],.316,.165,.18,skin,13);
     // Hair under a fitted cap. Open face, with a short curved peak.
     loft([0,0,-.073],[[-.441,.295,.334,0,-.205],[-.305,.478,.405,0,-.224],
       [.018,.564,.475,0,-.171],[.286,.574,.609,0,-.021],[.47,.542,.61],[.664,.36,.372],[.748,.01]],hair,20);
@@ -524,7 +620,7 @@ const ArenaPeople=(()=>{
     }
     box([-.888,2.166,-.719],.302,.778,.446,plate,.051);
     tube([-.908,2.823,-.773],.729,.031,heel,0,9,[0,PI*.5]);
-    use(2);head(g);
+    use(2);head(g,distant);
     for (const s of side) {
       use(s<0?3:5);
       loft(ZERO,[[-1.995,.281,.294],[-1.819,.33,.318],[-1.637,.372,.356],
