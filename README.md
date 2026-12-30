@@ -12,6 +12,14 @@ An independent game project built on the full [Thapathali Campus Passport](https
 
 To learn the controls, choose **Practice**. Pick one to seven bots and a difficulty. After loading the map the match runs on your device.
 
+### Free roam and fullscreen
+
+Select **Free roam** below **Practice** to start just inside the main gate. You can explore alone with an unarmed third-person character. There are no opponents, pickups or time limit. Move with **WASD**, hold **Shift** to sprint, press **Space** to jump and use **C** to crouch or slide. Click to look around with the mouse. On a phone, use the left pad and drag on the right.
+
+Press **V** or tap **3P** to switch cameras. Free roam always starts in third person and keeps your match camera setting separate. **Esc** or the menu button pauses exploration. Choose **Leave free roam** to return to the same screen, including any pending room invitation.
+
+Use the fullscreen icon beside the sound control on the home screen or in a lobby. The in-game menu also has a fullscreen toggle. Browser support varies. A desktop fullscreen choice lasts until you exit fullscreen. On phones, the game also requests fullscreen automatically when you enter. If a browser declines, you can still play in landscape.
+
 ### Match rules
 
 Rounds open on different lanes around the basketball court. The full campus is open for play. The first player or team to reach the goal wins. Otherwise the higher score after three minutes wins, with a draw on equal scores. Team modes split players between Lime and Ember and disable friendly fire.
@@ -65,12 +73,12 @@ Run `npm start` in a built checkout and open [the local menu](http://127.0.0.1:3
 
 | Route | What opens |
 |---|---|
-| `/` | Online rooms for 2–8, bot practice, controls and credits |
-| `/walk/?at=1` | Free roam from the gate, with the original campus map and movement |
-| `/passport/` | The original single-player stamp challenge |
+| `/` | Online rooms for 2–8, bot practice, Free roam, controls and credits |
+| `/walk/?at=1` | The original standalone walk, available by direct link |
+| `/passport/` | The original stamp challenge, available by direct link |
 | `/THIRD_PARTY_NOTICES.txt` | Attribution and full upstream MIT license |
 
-In solo modes, walk with WASD or the arrow keys. Drag to look, hold Shift to run and press M for the map. On touchscreens, use the left pad to walk and drag to look. The 3D view needs a WebGL 2 browser. Both modes offer the map if 3D is unavailable.
+The original walk and stamp challenge keep their own controls. On those two pages, walk with WASD or the arrow keys, drag to look, hold Shift to run and press M for the map. Both pages offer a map if WebGL 2 is unavailable.
 
 ## Build on a fresh machine
 
@@ -95,6 +103,7 @@ On Windows use `py -3.11 -m venv .venv` and `.venv\Scripts\python.exe -m pip ins
 - `npm run test:arena:webgl` draws the full 3D scene with Chromium's software WebGL backend. It checks first-person hands, the shoulder camera and indirect light. It also compares the Lynx glass to a separate 6× reference render and checks that the surroundings stay at 1×.
 - `npm run bench:arena` simulates eight clients at several latency and jitter levels. The output measures the simulation and transport, independently of graphics performance.
 - `npm run art:arena` uses Chromium to bake Lite weapon and character sprites after a model change. Rebuild the arena to serve the new sprites.
+- `npm run art:roam` regenerates the unarmed Free roam character sheet for Lite graphics.
 - `npm run art:loadout` renders the starting-weapon images with Blender from the same weapon meshes.
 - `npm run build:site` packages an existing full build with the Worker and D1 schema. See [publishing](docs/PUBLISHING.md).
 - `npm run start:passport -- 3100` runs the original standalone Passport server.

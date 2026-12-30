@@ -326,7 +326,7 @@ progress::-webkit-progress-value { background:var(--lime) }
   #overlay .secondary { gap:6px }
   #overlay .secondary button { min-width:0; padding:0 3px }
   #overlay .setting { gap:6px; height:44px }
-  #overlay .setting label { font-size:13px; width:66px }
+  #overlay .setting label { font-size:13px; width:72px; white-space:nowrap }
   #overlay .setting output { font-size:12px; width:4ch }
   #overlay .setting input { width:0; min-width:44px; height:44px; margin:0 }
   #overlay #bounce { justify-content:space-between }
@@ -349,4 +349,25 @@ progress::-webkit-progress-value { background:var(--lime) }
   #lobby #ready,#lobby #leave {
     grid-area:3 / 1; width:calc(50% - 3px); padding-inline:5px; font-size:15px }
   #lobby #leave { justify-self:end }
+}
+
+/* Free roam shares the campus and player controls, with only navigation on screen. */
+.roaming #game { cursor:grab }
+.roaming #game:active { cursor:grabbing }
+.roaming #game > :is(#markers,#wash,#scopeMask,#ping,#toss,#net,#duelScore,#objective,#feed,#cross,#wedge,
+  #banner,#shield,#guns,#ammo,#fire,#aim,#nextGun,#table) { display:none }
+.roaming #game:has(#objective[hidden]) #compass { top:var(--top) }
+.roaming #game #hint { top:calc(var(--top) + 40px); bottom:auto; left:50%; width:max-content;
+  max-width:calc(100% - var(--rim) - var(--edge) - 260px); height:auto; padding:7px 11px; line-height:1.35 }
+@media (pointer:coarse),(max-width:700px) {
+  .roaming #game #pad { bottom:calc(var(--bottom) + 6svh) }
+  .roaming #game #jump,.roaming #game #duck { top:auto; bottom:calc(var(--bottom) + 8svh);
+    right:calc(var(--edge) + 4%); width:clamp(58px,16vmin,80px); height:auto; aspect-ratio:1 }
+  .roaming #game #jump { color:var(--lime); border-color:#d7ff8980 }
+  .roaming #game #duck { right:calc(var(--edge) + 4% + clamp(58px,16vmin,80px) + 12px);
+    width:clamp(48px,13vmin,65px); bottom:calc(var(--bottom) + 4svh) }
+}
+@media (max-width:470px) {
+  .roaming #game #hint { top:calc(var(--top) + 102px); max-width:85vw }
+  .roaming #game #compass { max-width:calc(100vw - 192px) }
 }

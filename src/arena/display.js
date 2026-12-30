@@ -6,20 +6,46 @@ function arenaDisplay(clear,leave) {
   const $=id=>document.getElementById(id),page=document.documentElement;
   const touch=matchMedia('(any-pointer: coarse)');
   const standalone=matchMedia('(display-mode: standalone)'),fullscreen=matchMedia('(display-mode: fullscreen)');
-  const element=()=>document.fullscreenElement || document.webkitFullscreenElement;
+  const header=$('screenToggle'),menu=$('fullscreen'),status=$('screenStatus');
+  const toggles=[header,menu].filter(Boolean);
+  const element=()=>document.fullscreenElement || document.webkitFullscreenElement || document.webkitCurrentFullScreenElement;
   const full=()=>!!(element() || fullscreen.matches || standalone.matches || navigator.standalone);
-  const request=()=>document.fullscreenEnabled===undefined ?
-    document.webkitFullscreenEnabled && page.webkitRequestFullscreen :
-    document.fullscreenEnabled && page.requestFullscreen;
+  function request() {
+    if (document.fullscreenEnabled===false) return;
+    if (typeof page.requestFullscreen==='function') return page.requestFullscreen;
+    if (document.webkitFullscreenEnabled!==false)
+      return page.webkitRequestFullscreen || page.webkitRequestFullScreen;
+  }
+  const dismiss=()=>document.exitFullscreen || document.webkitExitFullscreen || document.webkitCancelFullScreen;
   // A tablet's browser controls or keyboard can make its viewport phone-sized.
   const phone=()=>touch.matches && Math.min(innerWidth,innerHeight)<=600 &&
     Math.min(screen.width || innerWidth,screen.height || innerHeight)<=600;
-  let playing=false,denied=false,gated=false,owned=false,asking=null,lock=null;
+  let playing=false,denied=false,gated=false,owned=false,asking=null,lock=null,toast;
   const content=['game','header','main','footer'].map(id=>$(id) || document.querySelector(id));
+  function notice(message='') {
+    if (!status) return;
+    clearTimeout(toast);
+    status.hidden=!message;
+    status.textContent=message;
+    if (message) toast=setTimeout(()=>{status.hidden=true;},4000);
+  }
   function check() {
     const mobile=phone(),portrait=mobile && innerHeight>=innerWidth;
-    const available=mobile && !full() && !!request();
-    const block=portrait || (playing && available && !denied && (!asking || gated));
+    const active=full(),available=!active && typeof request()==='function';
+    // F11, installed apps and another element's fullscreen session cannot
+    // be closed by the page. Respect external changes without trapping Esc.
+    const visible=active ? element()===page && typeof dismiss()==='function' : available;
+    for (const button of toggles) {
+      button.hidden=!visible;
+      button.disabled=!!asking;
+      button.setAttribute('aria-pressed',String(active));
+    }
+    if (header) {
+      header.title=active?'Exit fullscreen':'Enter fullscreen';
+      header.setAttribute('aria-label',header.title);
+    }
+    menu.textContent=active?'Exit fullscreen':'Go fullscreen';
+    const block=portrait || (playing && mobile && available && !denied && (!asking || gated));
     // Leaving fullscreen can drop the lock even if the user entered it.
     if (!mobile || available) unlock();
     if (block!==gated) {
@@ -31,12 +57,10 @@ function arenaDisplay(clear,leave) {
       $('rotate').hidden=!block;
       document.body.classList.toggle('rotating',block);
     }
-    $('fullscreen').hidden=!available;
-    $('fullscreen').disabled=!!asking;
     if (!block) return;
     $('rotateTitle').textContent=portrait?'Rotate your phone':'Return to fullscreen';
     $('rotateText').textContent=portrait ? 'Turn your phone sideways to play Campus Arena.' :
-      'Your room is still open. Tap below to keep playing.';
+      'Tap below to keep playing.';
     $('rotateLeave').hidden=!playing;
     $('expand').hidden=!available || (portrait && denied);
     $('expand').disabled=!!asking;
@@ -54,36 +78,73 @@ function arenaDisplay(clear,leave) {
     try {screen.orientation.unlock();} catch {}
   }
   function release() {
-    if (!owned) return;
-    owned=false;
-    if (element()!==page) return;
-    try {(document.exitFullscreen || document.webkitExitFullscreen).call(document)?.catch(()=>{});} catch {}
+    if (owned && !asking && element()===page) begin(true,true);
   }
+  const changed=attempt=>attempt.exiting ? element()!==page : element()===page;
   function finish(attempt,accepted) {
     if (attempt!==asking) return;
+    clearTimeout(attempt.timeout);
     asking=null;
-    owned=accepted && element()===page;
-    if (attempt.cancelled) release();
-    else {
+    if (attempt.exiting) {
+      if (accepted || attempt.temporary) owned=false;
+      if (accepted) {
+        // Explicitly returning to a window is a valid choice for this
+        // match. The phone gate still applies after an external exit.
+        denied=!attempt.temporary && !attempt.cancelled && phone();
+        unlock();
+      } else notice('Could not exit fullscreen. Try your browser controls.');
+    } else if (accepted && attempt.cancelled) {
+      owned=true;
+      release();
+    } else if (!attempt.cancelled) {
+      owned=accepted && attempt.temporary;
       denied=!accepted;
       if (accepted) landscape();
+      else notice('Fullscreen unavailable. You can still play.');
     }
+    check();
+    // Disabling a focused button during the request can drop keyboard
+    // focus. Restore it only if the user hasn't moved to another control.
+    if (attempt.focus && !attempt.cancelled && document.activeElement===document.body)
+      attempt.focus.focus({preventScroll:true});
+  }
+  function begin(exiting,temporary) {
+    const method=exiting?dismiss():request();
+    if (typeof method!=='function') {
+      notice('Fullscreen unavailable. You can still play.');
+      return check();
+    }
+    notice();
+    const focus=toggles.find(button=>button===document.activeElement);
+    const attempt=asking={exiting,temporary,focus};
+    try {
+      const result=exiting ? method.call(document) : method===page.requestFullscreen ?
+        method.call(page,{navigationUI:'hide'}) : method.call(page);
+      if (result?.then) result.then(()=>finish(attempt,changed(attempt)),()=>finish(attempt,false));
+      else if (asking===attempt) {
+        if (changed(attempt)) return finish(attempt,true);
+        // Legacy WebKit has no promise. Recover if it silently ignores a request.
+        attempt.events=true;
+        attempt.timeout=setTimeout(()=>finish(attempt,changed(attempt)),4000);
+      }
+    } catch {finish(attempt,false);}
     check();
   }
   function expand() {
     if (!phone()) return;
-    if (asking) {asking.cancelled=false;return;}
-    const method=request();
-    if (full() || !method) return landscape();
-    const attempt=asking={};
-    try {
-      // Legacy WebKit reports success or failure only through events.
-      const result=method.call(page,{navigationUI:'hide'});
-      if (result?.then) result.then(()=>finish(attempt,full()),()=>finish(attempt,false));
-      else if (full()) finish(attempt,true);
-      else attempt.events=true;
-    } catch {finish(attempt,false);}
-    check();
+    if (asking) {
+      if (!asking.exiting) asking.cancelled=false;
+      return;
+    }
+    if (full() || !request()) return landscape();
+    begin(false,true);
+  }
+  function toggle() {
+    const exiting=full();
+    if (asking || (exiting && element()!==page)) return;
+    // Header and desktop choices survive leaving a room. A phone's
+    // in-match retry has the same lifetime as automatic fullscreen.
+    begin(exiting,!exiting && playing && phone());
   }
   function enter() {
     if (!playing && !denied) expand();
@@ -92,16 +153,18 @@ function arenaDisplay(clear,leave) {
   }
   function exit() {
     playing=denied=false;
-    if (asking) asking.cancelled=true;
+    if (asking?.temporary || asking?.exiting) asking.cancelled=true;
+    notice();
     unlock();release();check();
   }
-  $('expand').onclick=$('fullscreen').onclick=expand;
+  $('expand').onclick=expand;
+  for (const button of toggles) button.onclick=toggle;
   $('rotateLeave').onclick=leave;
   $('resume').addEventListener('click',()=>{if (!denied && !gated) expand();});
   for (const evt of ['fullscreenchange','webkitfullscreenchange']) document.addEventListener(evt,()=>{
-    if (asking && element()===page) return finish(asking,true);
+    if (asking && changed(asking)) return finish(asking,true);
     if (element()!==page && owned) {owned=false;unlock();}
-    if (full()) denied=false;
+    if (element()===page) denied=false;
     check();
   });
   for (const evt of ['fullscreenerror','webkitfullscreenerror']) document.addEventListener(evt,()=>{

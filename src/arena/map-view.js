@@ -2,7 +2,7 @@
 
 // Low-cost perspective view for browsers without WebGL. Extrude the same
 // collision shapes used for tagging. No model download or GPU required.
-function createMapView(canvas, world, walker) {
+function createMapView(canvas, world, walker, roam=false) {
   const screen = canvas.getContext('2d', {alpha:false,willReadFrequently:true});
   let g=screen,glass,lens;
   const solids = [...world.boxes.slice(0,world.boxes.length-world.outline.length), ...world.discs, ...world.floors].map(shape => {
@@ -147,10 +147,25 @@ function createMapView(canvas, world, walker) {
     g.fillStyle=light;g.fillRect(x-r,y-r,r*2,r*2);
   }
 
-  const atlas=new Image(),gear=new Image();
-  atlas.src='players.webp';gear.src='gear.webp';
+  let playersAtlas,gear,unarmed,atlasReady;
+  function sheet(src) {
+    const image=new Image();
+    image.src=src;
+    return image;
+  }
+  // Decode only the sheets for the requested mode. A reused renderer may
+  // also switch modes, so never substitute a combat tile while loading.
+  function playerSheet(free) {
+    if(free)return unarmed ||= sheet('roam.webp');
+    if(!playersAtlas) {
+      playersAtlas=sheet('players.webp');
+      gear=sheet('gear.webp');
+    }
+    return playersAtlas;
+  }
+  let atlas=playerSheet(roam);
   let software,poseIndex=0;
-  const ready=Promise.all([atlas.decode(),gear.decode(),
+  const ready=Promise.all([atlas.decode(),gear?.decode(),
     createSoftwareView(walker).then(view=>{software=view;canvas.dataset.renderer=view?'depth':'canvas';})
       .catch(error=>{canvas.dataset.renderer='canvas';console.warn('Using basic canvas view',error);})
   ]);
@@ -159,7 +174,7 @@ function createMapView(canvas, world, walker) {
   // devices with no GPU context.
   const cache=new Map();
   function tile(col,row,tone) {
-    const key=col+':'+row+tone;
+    const key=(atlas===unarmed?'r':'')+col+':'+row+tone;
     if(cache.has(key))return cache.get(key);
     const tile=document.createElement('canvas'),size=tile.width=tile.height=192;
     const ctx=tile.getContext('2d',{willReadFrequently:true});
@@ -181,13 +196,21 @@ function createMapView(canvas, world, walker) {
     return sprite;
   }
   function rowOf(p,step) {
+    if(atlas===unarmed) {
+      const moving=step?.weight>.21;
+      if(p.slide)return 9;
+      if(p.crouch>.48)return moving?16+Math.floor(step.total*2)%4:7;
+      if(!p.grounded)return 8;
+      if(!moving)return 0;
+      return (p.sprint || step.sprint>.5?10:1)+Math.floor(step.total*3)%6;
+    }
     return p.slide?9:p.crouch>.48?7:!p.grounded?8:p.reload?10:
       step?.weight>.21?1+Math.floor(step.total*3)%6:p.weapon?10+p.weapon:0;
   }
   function person(p,fx,i) {
     const floor=p.y-10+3.25*p.crouch;
     const [x,y,d]=project(p.x,floor+5.6,p.z);
-    if(d<=.45 || !atlas.naturalWidth) return;
+    if(d<=.45 || !atlasReady) return;
     const dx=p.x-eye.x,dz=p.z-eye.z;
     const angle=p.yaw-Math.atan2(dx,-dz);
     const direction=i===fx.id?0:(Math.round(angle*4/Math.PI)+16)%8;
@@ -200,7 +223,7 @@ function createMapView(canvas, world, walker) {
       // Anchor the boots when looking down and the eyes when looking up.
       // Keep the atlas readable even if one end crosses the near plane.
       const [,fy,fd]=project(p.x,floor,p.z),[,hy,hd]=project(p.x,p.y,p.z);
-      const body=row===7 || row===9 ? 6.75 : 10;
+      const body=p.crouch>.48 || p.slide ? 6.75 : 10;
       const far=Math.max(fd,hd),unit=f/far;
       const height=Math.min(fd,hd)>.45 ? (fy/fd-hy/hd)/body : unit*1.25;
       sy=Math.min(unit*1.25,Math.max(unit*.72,height));
@@ -256,6 +279,7 @@ function createMapView(canvas, world, walker) {
     });
   }
   function spark(p,fx,i) {
+    if(atlas===unarmed)return;
     const shot=fx.now-(fx.flashes[i]??-2000);
     if (shot<78) {
       const tip=ArenaPose.character(p,fx,i).tip;
@@ -272,7 +296,6 @@ function createMapView(canvas, world, walker) {
     {x:288,y:127,bore:60,entry:76}, null, {x:246,y:112,bore:39,entry:46}
   ];
   function first(me,fx) {
-    if(!gear.naturalWidth) return;
     const scale=Math.min(1,W/H)*H/520;
     const swing=ArenaPose.animate(me,fx,fx.id);
     const aim=me.ads,hip=1-aim;
@@ -326,7 +349,7 @@ function createMapView(canvas, world, walker) {
     g.setTransform(1,0,0,1,W/2,H/2);
     if(software) {
       software.begin(me,W,H,f,S,C,U,V);
-      for(const [i,p] of players.entries()) {
+      if(atlasReady)for(const [i,p] of players.entries()) {
         if(!p || p.respawn || p.away || (p.x-eye.x)**2+(p.z-eye.z)**2>165*165)continue;
         const direction=(Math.round((p.yaw-2.04)*4/Math.PI)+16)%8;
         const profile=tile(direction,rowOf(p,fx.steps[i]),fx.colors[i]);
@@ -403,8 +426,11 @@ function createMapView(canvas, world, walker) {
       Math.sqrt(pixelBudget/Math.max(1,canvas.clientWidth*canvas.clientHeight)));
     W=Math.max(1,Math.round(canvas.clientWidth*k)); H=Math.max(1,Math.round(canvas.clientHeight*k));
     if (canvas.width!==W || canvas.height!==H) { canvas.width=W; canvas.height=H; }
-    const me=fx.view,held=self.hp>0 && (!fx.third || me.distance<6);
-    const optic=sights[self.weapon] ? fx.optic : null;
+    atlas=playerSheet(fx.roam??roam);
+    atlasReady=atlas.naturalWidth && atlas.complete!==false;
+    const me=fx.view,held=atlas!==unarmed && self.hp>0 && (!fx.third || me.distance<6)
+      && gear.naturalWidth && gear.complete!==false;
+    const optic=atlas!==unarmed && sights[self.weapon] ? fx.optic : null;
     eye=me; f=(optic?optic.peripheral:fx.zoom)*H*.675*Math.min(1,Math.max(.62,W/H));
     S=Math.sin(me.yaw); C=Math.cos(me.yaw); U=Math.sin(me.pitch); V=Math.cos(me.pitch);
     landscape(players,fx);

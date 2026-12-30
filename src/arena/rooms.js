@@ -7,6 +7,7 @@
   const play=createPlay(message=>transport?.send(message),()=>leave(),sound,()=>transport?.stats);
   const display=arenaDisplay(play.clear,()=>leave());
   let transport,room,state,preparing,graphics,retrySince,retryTimer,copyTimer;
+  let roaming=false;
   function stored(key,value) {
     try {
       if (value===undefined) return sessionStorage.getItem(key);
@@ -66,7 +67,7 @@
   function inviteFromURL() {
     const code=new URLSearchParams(location.hash.slice(1)).get('join') ||
       new URLSearchParams(location.search).get('room');
-    if (code && !room) {$('joinCode').value=codeOf(code);page(true);}
+    if (code && !room && !roaming) {$('joinCode').value=codeOf(code);page(true);}
   }
   inviteFromURL();
   $('entry').inert=false;
@@ -83,9 +84,22 @@
   function busy(waiting) {
     format.disabled=waiting || !$('codeField').hidden;
     for(const key of ['enter','changeMode','nick','joinCode','capacity','practice']) $(key).disabled=waiting;
-    $('enterLabel').textContent=waiting?'Connecting…':$('codeField').hidden?'Create room':'Join match';
+    $('roam').disabled=waiting && !roaming;
+    $('enterLabel').textContent=waiting && !roaming?'Connecting…':$('codeField').hidden?'Create room':'Join match';
+  }
+  function setRoaming(value) {
+    roaming=value;
+    document.body.classList.toggle('roaming',value);
+    $('roam').setAttribute('aria-busy',String(value));
+    $('roamLabel').textContent=value?'Loading campus…  ·  Cancel':'Free roam';
+    $('roam').title=value?'Cancel loading':'Explore the campus in third person';
+    $('exit').textContent=$('rotateLeave').textContent=value?'Leave free roam':'Leave room';
+    $('menu').setAttribute('aria-label',value?'Free roam menu':'Match menu');
+    $('lookLabel').textContent=value?'Look speed':'Aim speed';
+    $('radar').setAttribute('aria-label',value?'Campus map':'Nearby activity');
   }
   function leave(message='') {
+    const wasRoaming=roaming;
     clearTimeout(retryTimer);clearTimeout(copyTimer);
     const active=transport;
     transport=preparing=null;
@@ -93,6 +107,7 @@
     if (room && !message && room.code) stored('seat:'+room.code,null);
     retrySince=room=state=graphics=null;
     play.dispose();display.leave();
+    if (wasRoaming) setRoaming(false);
     document.body.classList.remove('inRoom');
     $('home').hidden=false;
     $('lobby').hidden=true;
@@ -100,14 +115,16 @@
     $('loadout').disabled=false;
     $('shareLink').hidden=true;
     $('copyLabel').textContent='Copy link';
-    if (!message) {
+    if (!message && !wasRoaming) {
       history.replaceState(null,'',location.pathname);
       $('joinCode').value='';
     }
-    page(!!message && !$('codeField').hidden);
+    page((wasRoaming || !!message) && !$('codeField').hidden);
+    if (wasRoaming) inviteFromURL();
     if (message) error(message);
     busy(false);
     $('nick').blur();
+    if (wasRoaming) $('roam').focus({preventScroll:true});
   }
   $('leave').onclick=()=>leave();
   $('copy').onclick=async ()=>{
@@ -131,7 +148,7 @@
   };
   $('nick').oninput=$('joinCode').oninput=()=>{$('error').hidden=true;};
   function enter(practice) {
-    if (transport) return;
+    if (transport || roaming) return;
     const name=$('nick').value.trim(),code=codeOf($('joinCode').value);
     const create=$('codeField').hidden || practice;
     if (!create && !/^[A-Z2-9]{8}$/.test(code)) {
@@ -145,6 +162,24 @@
   }
   $('entry').onsubmit=e=>{e.preventDefault();enter(false);};
   $('practice').onclick=()=>enter(true);
+  $('roam').onclick=async()=>{
+    if (transport || room) return;
+    if (roaming) return leave();
+    setRoaming(true);
+    display.enter();sound.unlock();
+    $('error').hidden=true;
+    $('quality').disabled=$('loadout').disabled=true;
+    busy(true);
+    const loading=preparing=play.init($('quality').value,true);
+    try {
+      await loading;
+      if (preparing!==loading) return;
+      if ($('guide').open) $('guide').close();
+      play.roam();
+    } catch {
+      if (preparing===loading) leave('Map loading failed. Try Lite graphics or reload the page.');
+    }
+  };
   $('ready').onclick=()=>{
     if (state && room) {
       display.enter();sound.unlock();sound.play('click',.26);

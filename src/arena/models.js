@@ -719,7 +719,28 @@ const ArenaPeople=(()=>{
     return g;
   }
   const leatherTone=paint('493e34',5);
-  return {human,hands};
+  // Empty hands hang thumb-forward, with the fingers curling towards the
+  // thigh. The wrist is the origin of each glove, not a point on a grip.
+  function relaxedHands() {
+    const g=mesh(),{loft,use,box}=g;
+    for (const s of side) {
+      use(s<0?0:1);
+      loft(ZERO,[[-.586,.025,.253],[-.516,.137,.299],[-.392,.17,.308],
+        [-.212,.179,.277],[-.062,.195,.235],[.086,.193,.208]],strapColor,12);
+      box([s*.157,-.298,-.029],.066,.226,.36,plate,.028);
+      for(let j=0;j<4;j++) {
+        const z=.207-.139*j,h=[.469,.516,.478,.369][j],r=.078-.003*j;
+        const curl=-s*(.128+.024*j);
+        loft([0,-.468,z],[[-h,.014,.015,curl],[-h+.052,.069,r*.86,curl*.88],
+          [-h*.58,.075,r*.93,curl*.32],[-h*.24,.085,r,curl*.06],[.046,.082,r]],cloth,8);
+      }
+      loft(ZERO,[[-.622,.018,.022,-s*.161,.308],[-.565,.074,.082,-s*.166,.298],
+        [-.407,.101,.115,-s*.157,.254],[-.253,.114,.139,-s*.113,.181],
+        [-.127,.058,.087,-s*.072,.124]],leatherTone,9);
+    }
+    return g;
+  }
+  return {human,hands,relaxedHands};
 })();
 
 // First- and third-person rigs use the same action and magazine displacement.
@@ -799,6 +820,7 @@ const ArenaPose=(()=>{
     return mul(glove,mul(pose(hinge,0,0,-.91*open*amount),frame(scale(hinge,-1))));
   }
   function first(p,fx,aspect) {
+    if (fx.roam) return null;
     const a=animate(p,fx,fx.id),d=ArenaGear.designs[p.weapon],h=d.optic;
     const side=p.weapon===4,scope=p.weapon===3;
     const ads=p.ads,glass=d.glass,align=glass?ramp(.18,.87,ads):0;
@@ -845,43 +867,74 @@ const ArenaPose=(()=>{
     return rig;
   }
   function optic(p,fx,aspect) {
-    if(!ArenaGear.designs[p.weapon]?.glass || !(p.ads>.44) || p.respawn ||
+    if(fx.roam || !ArenaGear.designs[p.weapon]?.glass || !(p.ads>.44) || p.respawn ||
        (fx.third && fx.view.distance>6))return null;
     const rig=first(p,fx,aspect);
     // Both renderers use the same projection of the actual rear bore.
     return {...rig.optic,rig};
   }
+  function freeArms(bones,travel,walk,run,crouch,slide,flight,breath,sideStep) {
+    const hands=[];
+    for (const s of [-1,1]) {
+      // Swing opposite the planted leg. The forearm folds on the forward
+      // stride and the elbows move out for balance during a jump or slide.
+      const swing=s*travel,lead=Math.max(0,swing);
+      const shoulder=point(bones[1],[1.284*s,2.965,.014]);
+      const angle=-.146+breath-.062*walk-.195*run+swing*(.48+.42*run)
+        +.087*crouch+(.57*s-.394)*slide+(.39*s-.052)*flight;
+      const flex=.335+.139*walk+.706*run+swing*(.127+.196*run)
+        +.552*crouch+(.312*s-.135)*slide+.425*flight;
+      const upper=pose(shoulder,0,angle,s*(.229+.134*crouch+.076*slide+.34*flight+.114*sideStep));
+      const elbow=point(upper,[0,-1.91,0]);
+      const lower=pose(elbow,0,angle+flex,-s*(.024+lead*(.173+.269*run)-.183*flight-.093*sideStep));
+      bones.push(upper,lower);
+      hands.push(mul(lower,pose([0,-1.673,0],-.12*s,-.085,-.034*s)));
+    }
+    return {hands,gun:[]};
+  }
   function character(p,fx,i) {
     const gait=fx.steps[i];
+    const roam=fx.roam,ads=roam?0:p.ads;
     const fall=gait?.land||0;
     const crouch=p.crouch;
     const step=gait?.total||0;
     const speed=gait?.weight||0;
-    const slide=saturate((p.slide||0)/6);
+    // Releasing crouch can cancel a slide in one tick. Follow the animated
+    // recovery so the trailing hand returns with the rest of the body.
+    const sliding=saturate((p.slide||0)/6);
+    const slide=roam?Math.min(crouch,gait?.glide??sliding):sliding;
     const pace=step*PI;
-    const drift=(gait?.sprint||0)*(1-p.ads);
-    const air=p.grounded?0:saturate(.28+Math.abs(p.vy||0)/27);
+    const drift=(gait?.sprint||0)*(1-ads);
+    // Fold the legs through the apex and reach back down before landing.
+    const vertical=Math.abs(p.vy||0)/27;
+    const air=p.grounded?0:roam?1-.84*saturate(vertical)**2:saturate(.28+vertical);
     const walk=speed*(1-air)*(1-slide);
     const t=.017*Math.sin(.00267*fx.elapsed+i);
     const angle=p.yaw,si=Math.sin(angle),co=Math.cos(angle);
     const ground=p.y-10+crouch*3.25;
     const root=frame([p.x,ground,p.z],[co,0,si],UP,[si,0,-co]);
     const repeat=Math.sin(pace),stomp=Math.cos(2*pace);
-    const a=animate(p,fx,i);
+    const v=Math.max(roam?12:1,Math.hypot(p.vx,p.vz)),lateral=(p.vx*co+p.vz*si)/v,
+      forward=(p.vx*si-p.vz*co)/v;
+    const travel=repeat*walk*forward;
     const base=[.108*repeat*walk,5.493-2.712*crouch-.29*slide-.179*walk+.126*stomp*walk-fall-.14*air,
       -.287*crouch-.152*drift+.22*slide];
-    const ads=p.ads,swivel=Math.sin(p.pitch),upper=Math.max(0,swivel),down=Math.min(0,swivel)**2;
+    const swivel=Math.sin(p.pitch),upper=Math.max(0,swivel),down=Math.min(0,swivel)**2;
     // Lift the shoulders before the sight reaches the eye. At steep angles
     // this lets the supporting elbow bend while the scope clears the chin.
     const raise=upper*(1-(1-ads)**3);
     const lean=Math.max(-.342,-.126-.147*crouch-.121*drift+.146*p.pitch+.441*slide*(1-ads*down));
-    const spine=pose(base,.31-.087*walk*repeat,lean+.145*raise-.095*ads*down,
-      .018*walk*repeat-.225*raise*upper);
+    const spine=roam
+      ? pose(base,-.136*travel-.157*slide,-.039-.211*crouch-.137*drift-.047*walk+
+          .074*p.pitch+.377*slide+.43*t,.036*walk*repeat-.056*slide)
+      : pose(base,.31-.087*walk*repeat,lean+.145*raise-.095*ads*down,
+          .018*walk*repeat-.225*raise*upper);
     // The simulation locates the eyes, while the animation starts at the
     // pelvis. Solve the pelvis around the eye line before solving knees and
     // elbows. A crouch or sprint must not put a visible face outside its hit
     // region, and planted ankles must remain fixed against the ground.
-    const center=add(point(spine,[-.038,3.779,.135]),[-.077,.649+.15*down*ads,.032]);
+    const center=roam ? add(point(spine,[0,3.779,.135]),[0,.649-t,.032]) :
+      add(point(spine,[-.038,3.779,.135]),[-.077,.649+.15*down*ads,.032]);
     const target=[.064*repeat*walk,p.y-ground-.079-.074*walk*(1-stomp)-.171*fall-.064*air,
       .115+.084*crouch-.133*slide];
     for (let k=0;k<3;k++) {
@@ -889,54 +942,59 @@ const ArenaPose=(()=>{
       spine[12+k]=base[k];
     }
     const cheek=[.17*ads-.25*raise,-.14*ads-.16*raise,(-.24+.64*down)*ads];
-    const head=pose(add(target,cheek),.084,p.pitch*(.756+(.2-.23*down)*ads)-.052,-.14*ads);
-    const hips=pose(base,-.146+.199*walk*repeat,.024,.053*walk*repeat);
+    const head=roam ? pose(target,0,p.pitch*.756-.03+t*.5) :
+      pose(add(target,cheek),.084,p.pitch*(.756+(.2-.23*down)*ads)-.052,-.14*ads);
+    const hips=pose(base,roam?.17*travel:-.146+.199*walk*repeat,.024,.053*walk*repeat);
     const bones=[hips,spine,head];
-    const pistol=p.weapon===4,scope=p.weapon===3;
-    const eyeRelief=scope ? .69 : p.weapon===5 ? .125 : 0;
-    const extension=pistol ? 1.34*Math.cos(p.pitch) : p.weapon===2 ? 0 : .4*upper;
-    const gunPos=add(target,[.8+.49*swivel*swivel,
-      -1.218+t+swivel*(pistol?1.54:.96)-.32*upper*upper,
-      1.195+eyeRelief+.26*a.handling+extension]);
-    gunPos[1]+=.129*a.pulse-.313*drift-.45*a.swap-.216*a.dip;
-    gunPos[2]-=.084*a.pulse;
-    const pivot=pose(gunPos,-.038-.253*drift-.077*a.handling,
-      p.pitch+.046*a.pulse+.202*a.handling-.149*drift-.342*a.swap,-.021+.416*a.handling+.12*ads);
-    if (ads>0) {
-      // Position the receiver from the right iris in the gun's own axes.
-      // Looking down needs more space for the stock in front of the vest.
-      const eye=point(head,[.204,-.007,.595]);
-      const optic=Math.max(ArenaGear.designs[p.weapon].optic,pistol?0:.525);
-      const depth=pistol ? 2.27 : 1.03+eyeRelief+1.04*Math.max(-p.pitch,0);
-      const aimed=add(eye,vector(pivot,[.05,-optic+t-.034+.105*down*down,depth]));
-      for(let k=0;k<3;k++) pivot[12+k]+=(aimed[k]-pivot[12+k])*ads;
-    }
-    const shoulders=[-1,1].map(s=>point(spine,[1.284*s,2.965+.38*raise,.014+.21*raise]));
-    let rig=weaponPose(p,pivot,a,true,raise);
-    // Move the grip as one piece, accounting for both wrists before solving either elbow.
-    for (let j=0;j<2;j++) {
-      const reach=sub(rig.sockets[j],shoulders[j]);
-      const span=Math.hypot(...reach);
-      if (span>3.54) {
-        for(let k=0;k<3;k++) pivot[12+k]-=reach[k]*(1-3.54/span);
-        rig=weaponPose(p,pivot,a,true,raise);
+    let rig;
+    if (roam) {
+      rig=freeArms(bones,travel,walk,drift*walk,crouch,slide,air,t,Math.abs(lateral)*walk);
+    } else {
+      const a=animate(p,fx,i);
+      const pistol=p.weapon===4,scope=p.weapon===3;
+      const eyeRelief=scope ? .69 : p.weapon===5 ? .125 : 0;
+      const extension=pistol ? 1.34*Math.cos(p.pitch) : p.weapon===2 ? 0 : .4*upper;
+      const gunPos=add(target,[.8+.49*swivel*swivel,
+        -1.218+t+swivel*(pistol?1.54:.96)-.32*upper*upper,
+        1.195+eyeRelief+.26*a.handling+extension]);
+      gunPos[1]+=.129*a.pulse-.313*drift-.45*a.swap-.216*a.dip;
+      gunPos[2]-=.084*a.pulse;
+      const pivot=pose(gunPos,-.038-.253*drift-.077*a.handling,
+        p.pitch+.046*a.pulse+.202*a.handling-.149*drift-.342*a.swap,-.021+.416*a.handling+.12*ads);
+      if (ads>0) {
+        // Position the receiver from the right iris in the gun's own axes.
+        // Looking down needs more space for the stock in front of the vest.
+        const eye=point(head,[.204,-.007,.595]);
+        const optic=Math.max(ArenaGear.designs[p.weapon].optic,pistol?0:.525);
+        const depth=pistol ? 2.27 : 1.03+eyeRelief+1.04*Math.max(-p.pitch,0);
+        const aimed=add(eye,vector(pivot,[.05,-optic+t-.034+.105*down*down,depth]));
+        for(let k=0;k<3;k++) pivot[12+k]+=(aimed[k]-pivot[12+k])*ads;
+      }
+      const shoulders=[-1,1].map(s=>point(spine,[1.284*s,2.965+.38*raise,.014+.21*raise]));
+      rig=weaponPose(p,pivot,a,true,raise);
+      // Move the grip as one piece, accounting for both wrists before solving either elbow.
+      for (let j=0;j<2;j++) {
+        const reach=sub(rig.sockets[j],shoulders[j]);
+        const span=Math.hypot(...reach);
+        if (span>3.54) {
+          for(let k=0;k<3;k++) pivot[12+k]-=reach[k]*(1-3.54/span);
+          rig=weaponPose(p,pivot,a,true,raise);
+        }
+      }
+      if (!pistol) {
+        // Seat the pad below the cheek and turn it out toward the shoulder.
+        const stock=p.weapon===1 ? 1.69 : scope ? 2.44 : 2.16;
+        const pad=mul(pose(ZERO,-.135,.265-.43*down*ads),frame(ZERO,RIGHT,UP,[0,0,(1.105+eyeRelief)/stock]));
+        rig.gun[3]=mul(pivot,pad);
+      }
+      rig.hands.push(throwHand(rig,a,p.pitch,shoulders[0]));
+      for (let j=0;j<2;j++) {
+        const s=j?1:-1,shoulder=shoulders[j],wrist=rig.sockets[j];
+        const lift=j?0:a.toss;
+        const elbow=joint(shoulder,wrist,1.91,1.673,[s*.93-.51*lift,-1.28+.53*lift,-.373]);
+        bones.push(limb(shoulder,elbow,1.91),limb(elbow,wrist,1.685));
       }
     }
-    if (!pistol) {
-      // Seat the pad below the cheek and turn it out toward the shoulder.
-      const stock=p.weapon===1 ? 1.69 : scope ? 2.44 : 2.16;
-      const pad=mul(pose(ZERO,-.135,.265-.43*down*ads),frame(ZERO,RIGHT,UP,[0,0,(1.105+eyeRelief)/stock]));
-      rig.gun[3]=mul(pivot,pad);
-    }
-    rig.hands.push(throwHand(rig,a,p.pitch,shoulders[0]));
-    for (let j=0;j<2;j++) {
-      const s=j?1:-1,shoulder=shoulders[j],wrist=rig.sockets[j];
-      const lift=j?0:a.toss;
-      const elbow=joint(shoulder,wrist,1.91,1.673,[s*.93-.51*lift,-1.28+.53*lift,-.373]);
-      bones.push(limb(shoulder,elbow,1.91),limb(elbow,wrist,1.685));
-    }
-    const v=Math.max(1,Math.hypot(p.vx,p.vz)),lateral=(p.vx*co+p.vz*si)/v,
-      forward=(p.vx*si-p.vz*co)/v;
     for(const s of [-1,1]) {
       const phase=pace+(s<0?PI:0),stride=-Math.sin(phase)*walk*(2.293+.36*drift-.669*crouch);
       const lift=Math.sin(phase-PI/2),up=Math.max(0,lift)*walk;
@@ -954,47 +1012,52 @@ const ArenaPose=(()=>{
         ankle[0]=hip[0]+dx*reach/footSpan;
         ankle[2]=hip[2]+dz*reach/footSpan;
       }
-      const knee=joint(hip,ankle,2.573,2.515,[.138*s+.375*lateral,-.053,1]);
+      const knee=joint(hip,ankle,2.573,2.515,[.138*s+(roam?.12:.375)*lateral,-.053,1]);
       bones.push(limb(hip,knee,2.573),limb(knee,ankle,2.515),
         pose(ankle,.146*s+.197*lateral,-.311*up+.17*air+.26*slide));
     }
     const global=m=>mul(root,m);
     return {body:bones.map(global),gun:rig.gun.map(global),hands:rig.hands.map(global),
-      tip:point(global(pivot),[0,.019,ArenaGear.designs[p.weapon].barrel])};
+      tip:roam?null:point(global(rig.gun[0]),[0,.019,ArenaGear.designs[p.weapon].barrel])};
   }
   return {first,character,animate,optic};
 })();
 
 // Create the rigs in parallel with downloading the map. Transfer typed buffers
 // instead of copying triangle data or blocking the lobby during a cold start.
-function buildArenaMeshes() {
+function buildArenaMeshes(roam=false) {
   function compact(m) {
     const Indices=m.vertices.length<65536*11?Uint16Array:Uint32Array;
     return {vertices:new Float32Array(m.vertices),indices:new Indices(m.indices)};
   }
+  // An explorer needs one articulated body, its shadow LOD and two empty
+  // hands. Skip building and transferring all weapon geometry in that mode.
+  if (roam) return [compact(ArenaPeople.human(false)),compact(ArenaPeople.human(true)),
+    compact(ArenaPeople.relaxedHands())];
   const meshes=[compact(ArenaPeople.hands(true))];
   for (const distant of [false,true]) {
     meshes.push(compact(ArenaPeople.human(distant)),compact(ArenaPeople.hands(false,distant)));
     for(let i=0;i<ArenaGear.designs.length;i++)meshes.push(compact(ArenaGear.weapon(i,distant)));
   }
+  meshes.push(compact(ArenaPeople.relaxedHands()));
   return meshes;
 }
 if(typeof WorkerGlobalScope!=='undefined' && self instanceof WorkerGlobalScope) {
-  const buffers=buildArenaMeshes();
+  const buffers=buildArenaMeshes(self.name==='explorer');
   self.postMessage(buffers,buffers.flatMap(m=>[m.vertices.buffer,m.indices.buffer]));
 }
 
-async function prepareArenaMeshes() {
+async function prepareArenaMeshes(roam=false) {
   let task,timer;
   try {
-    task=new Worker('models.js');
+    task=new Worker('models.js?v=2',{name:roam?'explorer':'arena'});
     return await new Promise((resolve,reject)=>{
       task.onmessage=e=>resolve(e.data);
       task.onerror=reject;
       timer=setTimeout(reject,18000);
     });
   } catch {
-    return buildArenaMeshes();
+    return buildArenaMeshes(roam);
   } finally {
     task?.terminate();clearTimeout(timer);
   }
@@ -1142,10 +1205,14 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
       pixel=vec4(fog(film(c),length(relative),-v),1.);
     }`);
   setLighting(actor);
-  const effects=createEffects(gl,{program,resource,view});
-  const [sleeves,...buffers]=meshes.map(upload);
+  const exploring=meshes.length===3;
+  const effects=exploring?null:createEffects(gl,{program,resource,view});
+  const buffers=meshes.map(upload);
+  const sleeves=exploring?null:buffers.shift();
+  const freeHands=buffers.pop();
   const pieces=2+ArenaGear.designs.length;
   const actors=[0,1].map(i=>{
+    if (exploring) return {body:buffers[i]};
     const [body,gloves,...gear]=buffers.slice(i*pieces,(i+1)*pieces);
     return {body,gloves,gear};
   });
@@ -1184,8 +1251,8 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
       if((Math.max(Math.abs(u),Math.abs(v))-21)*origin[2]>.5)continue;
       const rig=poses[i]=ArenaPose.character(p,fx,i);
       parts(body,rig.body,-1,-1,pass);
-      parts(gear[p.weapon],rig.gun,-1,-1,pass);
-      parts(gloves,rig.hands,-1,-1,pass);
+      if (rig.gun.length) parts(gear[p.weapon],rig.gun,-1,-1,pass);
+      parts(rig.gun.length?gloves:freeHands,rig.hands,-1,-1,pass);
     }
   }
   function person(p,fx,i,lod=0) {
@@ -1193,11 +1260,12 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
     color(fx,i,p.protection);
     const {body,gloves,gear}=actors[+!!lod];
     parts(body,rig.body);
-    parts(gear[p.weapon],rig.gun);
-    parts(gloves,rig.hands);
+    if (rig.gun.length) parts(gear[p.weapon],rig.gun);
+    parts(rig.gun.length?gloves:freeHands,rig.hands);
     return rig.tip;
   }
   function first(p,fx,aspect) {
+    if (fx.roam) return null;
     const rig=fx.optic?.rig||ArenaPose.first(p,fx,aspect);
     color(fx,fx.id);
     gl.uniform2fv(actor.at('focal'),rig.focal);
@@ -1219,8 +1287,8 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
       const distant=depth>57*focal[1] && i!==fx.id;
       tips[i]=person(p,fx,i,distant);
     }
-    effects.draw(fx,tips,view);
-    if (!view.objective && !shoulder && !me.respawn) {
+    effects?.draw(fx,tips,view);
+    if (!fx.roam && !view.objective && !shoulder && !me.respawn) {
       gl.clear(gl.DEPTH_BUFFER_BIT);
       setup(view,true);
       const tip=first(me,fx,aspect);

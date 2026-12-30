@@ -173,11 +173,11 @@ test('landscape touch controls, scoreboard and six-weapon drawer in a full room'
   await page.locator('#rotate').waitFor();
   await resize(page, cdp, notched);
   await page.locator('#rotate').waitFor({state:'hidden'});
-  await checkLayout(page, notched, '#format,#volume,#nick,#enter,#practice,#help,#quality');
+  await checkLayout(page, notched, '#format,#screenToggle,#volume,#nick,#enter,#practice,#roam,#help,#quality');
   await page.selectOption('#format', 'collect');
   await page.tap('#enter');
   await page.locator('#ready:enabled').waitFor();
-  const lobby = '#format,#volume,#scope,#copy,#ready,#leave,#seats,#help,#quality';
+  const lobby = '#format,#screenToggle,#volume,#scope,#copy,#ready,#leave,#seats,#help,#quality';
   await checkLayout(page, notched, lobby);
   const code = new URL(await page.inputValue('#shareLink')).hash.slice(6);
   await Promise.all(Array.from({length:7}, () => joinPeer(origin, code, peers)));
@@ -288,4 +288,92 @@ test('landscape touch controls, scoreboard and six-weapon drawer in a full room'
   await page.tap('#exit');
   await page.locator('#home').waitFor();
   assert.deepEqual(errors, []);
+});
+
+test('landscape Free roam keeps navigation, jump and crouch reachable and pauses on rotation',async t=>{
+  const server=createServer().listen(0,'127.0.0.1');
+  await once(server,'listening');
+  let browser;
+  t.after(async()=>{
+    await browser?.close();
+    await new Promise(resolve=>server.close(resolve));
+  });
+  browser=await chromium.launch({
+    executablePath:process.env.CHROMIUM || (existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),
+    chromiumSandbox:true,args:['--disable-3d-apis']
+  });
+  const page=await browser.newPage({viewport:{width:844,height:390},hasTouch:true,isMobile:true});
+  const cdp=await page.context().newCDPSession(page);
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('websocket',()=>errors.push('Unexpected room connection'));
+  const capture=async name=>{
+    if(!process.env.ARENA_CAPTURES) return;
+    require('node:fs').mkdirSync(process.env.ARENA_CAPTURES,{recursive:true});
+    await page.screenshot({path:require('node:path').join(process.env.ARENA_CAPTURES,name+'.png')});
+  };
+  page.setDefaultTimeout(20000);
+  await page.addInitScript(()=>{
+    localStorage.setItem('arena-quiet','1');
+    Element.prototype.requestFullscreen=async()=>{throw new DOMException('Denied','NotAllowedError');};
+  });
+  await page.goto('http://127.0.0.1:'+server.address().port);
+  const layout='#screenToggle,#volume,#format,#nick,#enter,#changeMode,#practice,#roam,#help,#quality';
+  await capture('mobile-home');
+  for (const screen of [notched,compact,narrow,short]) {
+    await resize(page,cdp,screen);
+    await capture('mobile-home-'+screen.height);
+    await checkLayout(page,screen,layout);
+  }
+  await page.tap('#changeMode');
+  await page.tap('#enter');
+  await page.waitForSelector('#error');
+  for (const screen of [short,narrow]) {
+    await resize(page,cdp,screen);
+    await checkLayout(page,screen,layout+',#error');
+    await capture('mobile-alert-'+screen.height);
+  }
+  await page.tap('#changeMode');
+  const cutout={...notched,left:59,right:0};
+  await resize(page,cdp,cutout);
+  await page.tap('#help');
+  await checkLayout(page,cutout,'#guide');
+  await capture('mobile-guide-cutout');
+  await page.tap('#guideClose');
+  await resize(page,cdp,notched);
+  await page.tap('#roam');
+  await page.waitForSelector('#game[data-phase=play]');
+  await page.waitForSelector('#hint');
+  await checkLayout(page,notched,'#radar,#compass,#hint,#jump,#duck,#pad,#view,#menu');
+  assert.equal(await page.textContent('#view'),'3P');
+  assert.equal(await page.isVisible('#fire'),false);
+  await page.tap('#view');
+  assert.equal(await page.textContent('#view'),'1P');
+  await page.tap('#view');
+  await page.tap('#duck');
+  assert.equal(await page.getAttribute('#duck','aria-pressed'),'true');
+  await page.tap('#duck');
+  await page.tap('#jump');
+  for (const screen of [compact,narrow,short,notched]) {
+    await resize(page,cdp,screen);
+    await checkLayout(page,screen,'#compass,#radar,#pad,#jump,#duck,#menu,#view');
+  }
+  await capture('mobile-roam');
+  await page.tap('#menu');
+  await capture('mobile-menu');
+  await checkLayout(page,notched,'#fullscreen,#resume,#camera,#mute,#instructions,#exit,#sensitivity,#loudness');
+  await page.tap('#instructions');
+  assert.ok(await page.isVisible('.roamHelp .touchHelp'));
+  await page.tap('#guideClose');
+  await page.tap('#resume');
+  await page.setViewportSize({width:390,height:844});
+  await page.waitForSelector('#rotate');
+  assert.equal(await page.textContent('#rotateLeave'),'Leave free roam');
+  assert.ok(await page.locator('#game').evaluate(game=>game.inert));
+  await page.tap('#rotateLeave');
+  await resize(page,cdp,compact);
+  await page.waitForSelector('#home');
+  assert.equal(await page.isVisible('#game'),false);
+  assert.equal(await page.getAttribute('#roam','aria-busy'),'false');
+  assert.deepEqual(errors,[]);
 });

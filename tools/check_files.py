@@ -9,7 +9,7 @@ MEDIA = {'.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic', '.dng', '.mp4', '.mo
 # Generated game effects only. Raw recordings and Sound private files stay out of Git.
 SOUND_BANK = 'assets/arena/soundbank.mp3'
 # Lite graphics and loadout renders come from the original parametric meshes in models.js.
-CHECKED = {'src/game/preview.jpg', 'assets/arena/players.webp', 'assets/arena/gear.webp', 'assets/arena/loadout.webp'} | {f'assets/textures/{n}' for n in (
+CHECKED = {'src/game/preview.jpg', 'assets/arena/players.webp', 'assets/arena/roam.webp', 'assets/arena/gear.webp', 'assets/arena/loadout.webp'} | {f'assets/textures/{n}' for n in (
     'brick.jpg', 'concrete.jpg', 'grass.jpg', 'plaster.jpg', 'prints.jpg', 'relief_tint.png', 'slate.jpg', 'stone.jpg', 'tarmac.jpg')}
 LIMIT = 1_500_000
 PERSONAL = re.compile(rb'[A-Za-z]:[\\/]+Users[\\/]+\w|/home/\w+/|/Users/\w+/|gh[pousr]_\w{30}|-----BEGIN [A-Z ]*PRIVATE KEY')

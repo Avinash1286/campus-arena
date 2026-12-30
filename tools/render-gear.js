@@ -3,14 +3,19 @@
 // Optional art build. Requires Playwright and Chromium. Bake the exact rig
 // into compact transparent sprite sheets so Lite works with WebGL disabled.
 // Regenerate after changing a character, weapon, or pose in models.js.
+// Use --roam for just the unarmed poses. --output DIR stages the sheets.
 const fs=require('node:fs'),path=require('node:path');
 const {chromium}=require('playwright-core');
 const project=path.resolve(__dirname,'..');
-const target=path.join(project,'assets/arena');
+const {values:{roam,output}}=require('node:util').parseArgs({
+  options:{roam:{type:'boolean',default:false},output:{type:'string'}}
+});
+const target=output?path.resolve(output):path.join(project,'assets/arena');
 async function render() {
+  fs.mkdirSync(target,{recursive:true});
   const browser=await chromium.launch({chromiumSandbox:true,
     executablePath:process.env.CHROMIUM || (fs.existsSync('/usr/bin/chromium') ? '/usr/bin/chromium' : undefined),
-    args:['--enable-unsafe-swiftshader','--use-gl=angle','--use-angle=swiftshader']
+    args:['--use-gl=angle','--use-angle=swiftshader']
   });
   try {
     const page=await browser.newPage();
@@ -18,12 +23,12 @@ async function render() {
                          'src/arena/effects.js','src/arena/models.js']) {
       await page.addScriptTag({path:path.join(project,file)});
     }
-    for(const hand of [true,false]) {
-      const pixels=await page.evaluate(hand=>{
+    for(const hand of roam?[false]:[true,false]) {
+      const pixels=await page.evaluate(({hand,roam})=>{
         const canvas=document.createElement('canvas');
         const W=canvas.width=hand?936:192,H=canvas.height=hand?416:192;
         const atlas=document.createElement('canvas');
-        const cols=hand?4:8,rows=hand?6:16;
+        const cols=hand?4:8,rows=hand?6:roam?20:16;
         atlas.width=cols*W;atlas.height=rows*H;
         const ctx=atlas.getContext('2d',{alpha:true});
         const gl=canvas.getContext('webgl2',{alpha:true,antialias:true,premultipliedAlpha:true,preserveDrawingBuffer:true});
@@ -66,25 +71,39 @@ async function render() {
         } else gl.viewport(0,0,W,H);
         for(let row=0;row<rows;row++) for(let col=0;col<cols;col++) {
           gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
-          const gun=hand?row:row>10?row-10:0;
-          const low=!hand && (row===7||row===9);
+          const gun=roam?0:hand?row:row>10?row-10:0;
+          const low=!hand && (row===7||row===9||row>=16);
           const p={weapon:gun,x:0,y:low?6.75:10,z:0,crouch:+low,slide:!hand&&row===9?26:0,
             vx:0,vy:0,vz:-31,grounded:hand||row!==8,yaw:hand?0:col*Math.PI/4,pitch:0,
-            equip:0,ads:+(hand && col===1),reload:(hand?col===2:row===10)?ArenaGame.WEAPONS[gun].reload*.545:0};
+            equip:0,ads:+(hand && col===1),reload:!roam && (hand?col===2:row===10)?ArenaGame.WEAPONS[gun].reload*.545:0};
           const stride=row>=1 && row<=6;
           const fx={id:0,now:1400,elapsed:0,land:0,swayX:0,swayY:0,bob:0,
             colors:[hand?'#bce858':'#ff00fa'],steps:[{total:(row-1)/3,weight:+stride}],
             kick:hand&&col===3?.62:0,flashes:hand&&col===3?[1361]:[]};
+          if(roam) {
+            // Rows 0–9 mirror the player atlas. Six sprint and four crouch
+            // strides replace the weapon poses. All columns walk forwards.
+            const sprint=row>=10 && row<16,duck=row>=16;
+            const speed=sprint?46:duck?14:stride||row===8||row===9?28:0;
+            p.vx=speed*Math.sin(p.yaw);p.vz=-speed*Math.cos(p.yaw);
+            p.sprint=sprint;
+            fx.roam=true;
+            fx.steps[0]={total:sprint?(row-10)/3:duck?(row-16)/2:stride?(row-1)/3:0,
+              weight:duck?14/27:+(stride||sprint),sprint:+sprint};
+          }
           models.setup(camera,hand);
           if (hand) models.first(p,fx,1460/650);
-          else models.person(p,fx,0);
+          else {
+            const tip=models.person(p,fx,0);
+            if(roam && tip)throw Error('Free roam rig still has a weapon');
+          }
           ctx.drawImage(canvas,W*col,H*row);
           const error=gl.getError();
           if(error) throw Error('WebGL '+error);
         }
         return atlas.toDataURL('image/webp',.932).split(',')[1];
-      },hand);
-      const name=hand?'gear.webp':'players.webp';
+      },{hand,roam});
+      const name=roam?'roam.webp':hand?'gear.webp':'players.webp';
       const file=path.join(target,name);
       fs.writeFileSync(file,Buffer.from(pixels,'base64'));
       console.log('Rendered',name,fs.statSync(file).size,'bytes');

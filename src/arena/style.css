@@ -43,7 +43,19 @@ header img { width:48px; height:auto; margin-right:auto }
 .mode,.location { text-transform:uppercase; font:bold 13px var(--mono); letter-spacing:.13em }
 .mode { color:#d4ede4; display:flex; align-items:center; gap:12px }
 .mode::before { content:""; width:7px; height:7px; background:var(--lime); box-shadow:0 0 11px #c6fa5677 }
-.mode i,nav i { width:1px; height:14px; background:var(--line) }
+.mode i { width:1px; height:14px; background:var(--line) }
+.mode span { white-space:nowrap }
+#screenToggle[aria-pressed=false] .shrink,#screenToggle[aria-pressed=true] .expand { display:none }
+#screenToggle[aria-pressed=true] { color:var(--lime) }
+header .icon { flex:none; max-height:100% }
+#screenToggle { margin-right:-16px }
+/* Reserve the header slot when the browser owns fullscreen. */
+header #screenToggle[hidden] { display:flex !important; visibility:hidden }
+#screenStatus { position:fixed; top:max(12px,env(safe-area-inset-top)); left:50%; transform:translateX(-50%);
+  z-index:24; padding:11px 16px; width:max-content; max-width:85vw; color:white; background:var(--glass);
+  border:1px solid var(--line); font-size:14px; text-align:center; pointer-events:none }
+body.playing:not(.rotating) #screenStatus { top:auto; bottom:max(6px,env(safe-area-inset-bottom));
+  max-width:min(90vw,320px); padding:6px 10px }
 .volume[aria-pressed=false] .silent,.volume[aria-pressed=true] .waves { display:none }
 main { position:relative; display:grid; align-items:center; padding:3svh 0; isolation:isolate; grid-template-columns:minmax(0,1fr) }
 .sky { position:absolute; right:-2.5%; width:min(63%,114svh,calc(100% - clamp(375px,36vw,516px))); display:grid; place-items:center; z-index:-1 }
@@ -78,7 +90,14 @@ h2 { text-transform:uppercase; font:italic 900 clamp(36px,4.2vw,66px)/1 Arial,sa
 #joinCode { letter-spacing:.04em; font-family:var(--mono) }
 #error { position:absolute; z-index:2; bottom:calc(100% + 6px); width:100%; padding:8px 12px; pointer-events:none;
   background:#341c16; color:#ffd0aa; border-left:3px solid var(--orange); font-size:14px }
-nav { margin-top:22px; display:flex; align-items:center; gap:16px; color:var(--muted); font-size:15px; width:max-content }
+#roam { color:#d4e9e5; border-color:var(--line); background:#123c371f }
+#roam svg { color:var(--lime) }
+#roam:hover:not(:disabled) { background:#18413d; border-color:#a4dc90aa; color:white }
+#roam[aria-busy=true] svg { animation:explore 2.6s ease-in-out infinite }
+#roam[aria-busy=true] { font-size:14px; padding:0 6px }
+@keyframes explore { 0%,100% { transform:rotate(-42deg) } 50% { transform:rotate(64deg) } }
+@media (prefers-reduced-motion:reduce) { #roam[aria-busy=true] svg { animation:none } }
+body:not(.roaming) .roamHelp,body.roaming .matchHelp { display:none }
 footer { height:clamp(64px,10vh,96px); gap:clamp(22px,3.6vw,64px); border-top:1px solid var(--line); color:var(--muted); font-size:15px }
 footer .graphics { margin-left:auto; font-size:14px }
 #help { font-weight:400 }
@@ -119,6 +138,7 @@ kbd { padding:6px; background:#173a3c; border:1px solid var(--line); font:bold 1
 @media (orientation:portrait), (max-width:700px) {
   :root { --side:min(380px,100%) }
   header { height:66px; gap:6px }
+  #screenToggle { margin-right:-4px }
   header img { width:38px }
   .mode { font-size:11px; gap:9px; letter-spacing:.08em }
   main { padding:16px 0; text-align:center; align-content:center; overflow:clip }
@@ -130,7 +150,6 @@ kbd { padding:6px; background:#173a3c; border:1px solid var(--line); font:bold 1
   h1 strong { margin-left:.2em }
   .sky { order:3; position:relative; right:auto; margin:clamp(16px,3svh,40px) auto; width:min(86vw,48svh) }
   #entry { order:4; justify-self:center }
-  nav { order:5; justify-self:center; margin-top:18px }
   footer { height:64px; gap:12px; font-size:13px; justify-content:space-between }
   footer .graphics,#help { font-size:13px }
   footer .graphics { font-size:0 }
@@ -145,7 +164,8 @@ kbd { padding:6px; background:#173a3c; border:1px solid var(--line); font:bold 1
 @media (pointer:coarse) {
   #guide .touchHelp { display:block }
   #guide .keys,#guide .pointerHelp { display:none }
-  #guide { max-height:calc(98dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overscroll-behavior:contain }
+  #guide { inset:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+    max-height:calc(98dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom)); overscroll-behavior:contain }
   #guide p { font-size:14px; margin:10px 0; line-height:1.36 }
 }
 @media (pointer:coarse) and (orientation:landscape) and (max-height:500px) {
@@ -179,7 +199,6 @@ kbd { padding:6px; background:#173a3c; border:1px solid var(--line); font:bold 1
   h1 { font-size:clamp(44px,12.5vh,74px); white-space:nowrap; margin-bottom:14px }
   h1 br { display:none }
   h1 strong { margin-left:.2em }
-  nav { margin-top:12px }
   .sky { width:min(57%,102svh) }
   .actions { gap:6px }
   body.inRoom .sky { display:none }
@@ -213,8 +232,8 @@ body.rotating { overflow:hidden; overscroll-behavior:none }
   header,footer { height:42px }
   main { padding:4px 0; text-align:left; align-content:center }
   #home { display:block }
-  h1 { margin:0 0 11px 0; font-size:clamp(34px,12.5svh,66px); transform-origin:left center; transform:skew(-10deg) scaleX(.68) }
-  #entry,nav { justify-self:start }
+  h1 { margin:0 0 11px 0; justify-self:start; font-size:clamp(34px,12.5svh,66px); transform-origin:left center; transform:skew(-10deg) scaleX(.68) }
+  #entry { justify-self:start }
   .sky { width:min(53%,calc(100% - 298px)); position:absolute; margin:0; right:0 }
   #lobby { text-align:left; position:relative }
   #scope { position:absolute; top:0; right:0; max-width:calc(100% - 192px);
@@ -225,7 +244,6 @@ body.rotating { overflow:hidden; overscroll-behavior:none }
   .seats span::before { margin-right:5px; width:6px }
   #status { font-size:13px; min-height:2.6em }
   .field { height:40px }
-  nav { margin-top:8px; font-size:13px }
   #lobby h2 { margin:0 0 8px; font-size:27px }
   #lobby .actions { column-gap:18px; grid-template-columns:minmax(244px,.87fr) minmax(0,1.13fr) }
   #lobby .invite { height:51px; padding:6px 10px }
@@ -251,6 +269,23 @@ body.rotating { overflow:hidden; overscroll-behavior:none }
   body:not(.playing) main { min-height:230px }
   #game #overlay .actions { max-height:99dvh }
 }
+/* Short browser windows leave only enough height for the four controls.
+   Place the title above the miniature so every action stays on screen. */
+@media (pointer:coarse) and (orientation:landscape) and (min-width:470px) and (max-height:340px) {
+  body:not(.inRoom) main { min-height:0; padding-block:0; overflow:clip }
+  #home { --side:min(296px,57%); --safeHeight:calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    --row:clamp(31px,(var(--safeHeight) - 92px) / 4,44px) }
+  #home h1 { position:absolute; top:5%; left:calc(50% + var(--side) / 2 + 4px); justify-self:auto;
+    transform:translateX(-50%) skew(-10deg) scaleX(.68); transform-origin:center; font-size:min(5.8vw,34px) }
+  #home .field { height:var(--row) }
+  #entry { gap:3px; position:static }
+  #error { left:calc(var(--side) + 10px); right:0; width:auto; bottom:8px; font-size:13px; padding:6px 9px }
+  #capacity { min-height:0; height:100%; padding-block:0 }
+  .sky { top:30%; bottom:4%; width:calc(100% - min(296px,57%) - 10px) }
+  .model { height:100%; object-fit:contain; min-height:0 }
+  .mesh { inset:0 }
+  body.playing #screenStatus { font-size:12px }
+}
 
 .matchType { display:flex; align-items:center; gap:3px }
 #format { color:var(--lime); background:#16312f; font:700 13px var(--mono); text-transform:uppercase;
@@ -267,15 +302,18 @@ body.rotating { overflow:hidden; overscroll-behavior:none }
   .matchType { font-size:0 }
   #status { font-size:13px }
 }
+@media (max-width:405px) {
+  .mode span,.mode::before,.mode i { display:none }
+  #format { margin-left:0 }
+}
 
 @media (pointer:coarse) and (orientation:landscape) and (max-height:600px) {
-  footer>*,header #volume,#help { max-height:100% }
+  footer>*,#help { max-height:100% }
   footer select { min-height:34px; padding:4px }
-  nav { margin-top:6px }
 }
 
 /* Reserve the form rows while the invite fragment is resolved. */
-#entry[inert] .entryRow,#entry[inert] .secondary { visibility:hidden }
+#entry[inert] .entryRow,#entry[inert] .secondary,#entry[inert] #roam { visibility:hidden }
 #copyLabel { width:5.1em; text-align:left }
 #roomMode { white-space:nowrap; font-size:clamp(11px,1.04vw,13px); letter-spacing:.09em }
 #lobby.duel .seats { grid-template-rows:repeat(1,clamp(44px,6vh,56px)) }

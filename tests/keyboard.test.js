@@ -46,7 +46,11 @@ test('Escape opens a keyboard-navigable match menu and restores game focus',asyn
   assert.ok(await page.getByRole('dialog',{name:'Match menu'}).isVisible());
   assert.equal(await focus(),'resume');
   await page.keyboard.press('Shift+Tab');
+  assert.equal(await focus(),'fullscreen');
+  await page.keyboard.press('Shift+Tab');
   assert.equal(await focus(),'exit');
+  await page.keyboard.press('Tab');
+  assert.equal(await focus(),'fullscreen');
   await page.keyboard.press('Tab');
   assert.equal(await focus(),'resume');
   for(const id of ['camera','mute']) {

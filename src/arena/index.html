@@ -22,6 +22,7 @@
   <script defer src="spawns.js"></script>
   <script defer src="simulation.js"></script>
   <script defer src="predict.js"></script>
+  <script defer src="roam.js"></script>
   <script defer src="sound.js"></script>
   <script defer src="renderer.js"></script>
   <script defer src="effects.js"></script>
@@ -48,13 +49,20 @@
     <button id="expand" class="primary">Go fullscreen</button>
     <button id="rotateLeave" class="quiet" hidden>Leave room</button>
   </section>
+  <div id="screenStatus" role="status" aria-live="polite" hidden></div>
   <header>
     <img src="favicon.svg" width="50" height="42" alt="Campus Arena">
-    <div class="mode">2–8 players <i></i>
+    <div class="mode"><span>2–8 players</span><i></i>
       <label class="matchType">Mode
         <select id="format" aria-label="Game mode"></select>
       </label>
     </div>
+    <button class="icon" type="button" id="screenToggle" aria-label="Enter fullscreen" title="Enter fullscreen" aria-pressed="false">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path class="expand" d="M4 9V4h5m6 0h5v5m0 6v5h-5M9 20H4v-5"/>
+        <path class="shrink" d="M9 4v5H4m16 0h-5V4M4 15h5v5m6 0v-5h5"/>
+      </svg>
+    </button>
     <button class="icon volume" id="volume" aria-label="Mute sound" aria-pressed="false">
       <svg viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3Z"/><path class="waves" d="M15 8q4 4 0 8M18 5q7 7 0 14"/><path class="silent" d="m16 9 6 6m0-6-6 6"/></svg>
     </button>
@@ -96,11 +104,12 @@
             Practice
           </button>
         </div>
+        <button type="button" id="roam" title="Explore the campus in third person">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5Z"/></svg>
+          <span id="roamLabel" aria-live="polite">Free roam</span>
+        </button>
         <p role="alert" class="hint" id="error" hidden></p>
       </form>
-      <nav aria-label="Single player">
-        <a href="/walk/?at=1">Free roam</a><i></i><a href="/passport/">Campus Passport</a>
-      </nav>
     </section>
     <section id="lobby" hidden>
       <p class="location" id="roomMode">Room</p>
@@ -169,27 +178,43 @@
   </dialog>
   <dialog id="guide">
     <div class="guideHead"><h2>Controls</h2><button class="icon" id="guideClose" aria-label="Close controls">×</button></div>
-    <p id="modeGuide"></p>
-    <p>The highest score after three minutes wins. You respawn after 3 seconds with a 2-second shield that drops when you fire or throw a grenade.</p>
-    <div class="touchHelp">
-      <p>Move with the left pad. Push to the edge to sprint, then tap the down arrow to slide. Drag on the right to look around.</p>
-      <p>Hold Fire and drag to follow a target. Tap the crosshair button beside Fire to aim. Tap ammo to reload. Tap the arrows to switch guns or hold them to choose one.</p>
-      <p>Tap 1P or 3P to switch cameras. Tap the grenade to throw it. In team modes, tap the radar to mark the point under your crosshair. The timer opens scores and connection stats.</p>
+    <div class="roamHelp">
+      <p>Explore the campus at your own pace. Switch cameras at any time.</p>
+      <div class="touchHelp">
+        <p>Use the left pad to walk. Push to the edge to sprint. Drag on the right to look around.</p>
+        <p>Tap the up arrow to jump or the down arrow to crouch. Crouch while sprinting to slide. Tap 3P or 1P to switch cameras.</p>
+      </div>
+      <div class="keys">
+        <kbd>W A S D</kbd> Move <kbd>Shift</kbd> Sprint
+        <kbd>Space</kbd> Jump <kbd>C</kbd> Crouch / slide
+        <kbd>V</kbd> Camera <kbd>Esc</kbd> Menu
+        <kbd>← →</kbd> Turn <kbd>M</kbd> Sound
+      </div>
+      <p class="pointerHelp">Click the game to look around with your mouse. Sprint and crouch to slide.</p>
     </div>
-    <div class="keys">
-      <kbd>W A S D</kbd> Move <kbd>Shift</kbd> Sprint
-      <kbd>Space</kbd> Jump <kbd>C</kbd> Crouch / slide
-      <kbd>Left click</kbd> Fire <kbd>Right click</kbd> Aim
-      <kbd>R</kbd> Reload <kbd>1–6 / Q</kbd> Switch gun
-      <kbd>T</kbd> Grenade <kbd>Z</kbd> Team ping
-      <kbd>V</kbd> Camera <kbd>Tab</kbd> Scores
-      <kbd>M</kbd> Sound <kbd>Esc</kbd> Menu
+    <div class="matchHelp">
+      <p id="modeGuide"></p>
+      <p>The highest score after three minutes wins. You respawn after 3 seconds with a 2-second shield that drops when you fire or throw a grenade.</p>
+      <div class="touchHelp">
+        <p>Move with the left pad. Push to the edge to sprint, then tap the down arrow to slide. Drag on the right to look around.</p>
+        <p>Hold Fire and drag to follow a target. Tap the crosshair button beside Fire to aim. Tap ammo to reload. Tap the arrows to switch guns or hold them to choose one.</p>
+        <p>Tap 1P or 3P to switch cameras. Tap the grenade to throw it. In team modes, tap the radar to mark the point under your crosshair. The timer opens scores and connection stats.</p>
+      </div>
+      <div class="keys">
+        <kbd>W A S D</kbd> Move <kbd>Shift</kbd> Sprint
+        <kbd>Space</kbd> Jump <kbd>C</kbd> Crouch / slide
+        <kbd>Left click</kbd> Fire <kbd>Right click</kbd> Aim
+        <kbd>R</kbd> Reload <kbd>1–6 / Q</kbd> Switch gun
+        <kbd>T</kbd> Grenade <kbd>Z</kbd> Team ping
+        <kbd>V</kbd> Camera <kbd>Tab</kbd> Scores
+        <kbd>M</kbd> Sound <kbd>Esc</kbd> Menu
+      </div>
+      <p class="pointerHelp">Click the game to capture your mouse. Sprint and crouch to slide. Hold Tab to see scores, frame rate and connection quality.</p>
+      <p>You get one grenade per life. It bounces and bursts after 2.2 seconds. Keep clear of your own blast. Team pings last 6 seconds.</p>
+      <p>Walk over teal cases for up to 40 shield or amber cases to refill your magazines. Cases return in 22 seconds.</p>
     </div>
-    <p class="pointerHelp">Click the game to capture your mouse. Sprint and crouch to slide. Hold Tab to see scores, frame rate and connection quality.</p>
-    <p>You get one grenade per life. It bounces and bursts after 2.2 seconds. Keep clear of your own blast. Team pings last 6 seconds.</p>
-    <p>Walk over teal cases for up to 40 shield or amber cases to refill your magazines. Cases return in 22 seconds.</p>
     <p>3D uses the full campus. Native draws at your display resolution. Lite is designed for slower devices.</p>
-    <p>In 3D, press G or choose Bounced light in the match menu to see how nearby surfaces light up the shade.</p>
+    <p>In 3D, press G or choose Bounced light in the menu to see how nearby surfaces light up the shade.</p>
   </dialog>
   <div id="game" tabindex="-1" hidden>
     <div id="scene"></div>
@@ -243,7 +268,7 @@
         <button class="quiet" id="fullscreen" hidden>Go fullscreen</button>
         <button class="primary" id="resume">Resume</button>
         <div class="secondary cameraTools"><button id="camera">Camera</button><button id="mute">Sound</button></div>
-        <div class="setting aimSetting"><label for="sensitivity">Aim speed</label><input type="range" min="20" max="240" value="100" id="sensitivity"><output id="sensValue">100%</output></div>
+        <div class="setting aimSetting"><label for="sensitivity" id="lookLabel">Aim speed</label><input type="range" min="20" max="240" value="100" id="sensitivity"><output id="sensValue">100%</output></div>
         <div class="setting audioSetting"><label for="loudness">Volume</label><input type="range" min="1" max="100" value="100" id="loudness"><output id="volumeValue">100%</output></div>
         <button id="bounce" aria-pressed="true" aria-label="Bounced light" title="Toggle bounced light (G)" hidden>Bounced light <span id="bounceValue">On</span></button>
         <div class="secondary sessionTools"><button id="instructions">Controls</button><button id="exit">Leave room</button></div>

@@ -34,7 +34,7 @@ test('each distributable retains the original MIT notice', () => {
   assert.ok(read('build/walk/index.html').includes(notice));
 });
 
-test('the menu, both launch links and their local resources resolve', async t => {
+test('the menu provides in-game exploration and the original standalone pages still resolve directly', async t => {
   const server = createServer().listen(0, '127.0.0.1');
   t.after(() => server.close());
   await once(server, 'listening');
@@ -46,10 +46,12 @@ test('the menu, both launch links and their local resources resolve', async t =>
   };
   const menu = await (await get(base)).text();
   assert.match(menu, /<title>Campus Arena · Multiplayer<\/title>/);
-  assert.match(menu, /href="\/walk\/\?at=1"/);
-  assert.match(menu, /href="\/passport\/"/);
+  assert.match(menu, /id="roam"/);
+  assert.match(menu, /id="screenToggle"/);
+  assert.doesNotMatch(menu, /Campus Passport|href="\/(?:walk|passport)\//i);
   assert.match(menu, /href="THIRD_PARTY_NOTICES.txt"/);
-  for (const [, target] of menu.matchAll(/(?:src|href)="([^"]+)"/g)) {
+  const linked=Array.from(menu.matchAll(/(?:src|href)="([^"]+)"/g),m=>m[1]);
+  for (const target of [...linked,'roam.webp','/walk/?at=1','/passport/']) {
     const url = new URL(target, base);
     assert.equal(url.origin, base);
     const response = await get(url);

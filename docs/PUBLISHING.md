@@ -28,7 +28,8 @@ After 6.5 seconds of silence, a hosted seat is considered disconnected. A discon
 - Repeat with eight guests in a team mode. Check that the ninth guest cannot join. Refresh an active tab and verify its seat and score survive. Inspect the scoreboard for the graphics path, frame rate, latency and received updates per second.
 - In a three-person team room, mark with Z. Check the other team cannot see it and the mark expires. Throw with T and verify the same explosion appears for all three players. Confirm an ammo case refills magazines and leaves the grenade count unchanged.
 - On a phone, verify the portrait prompt, fullscreen request, landscape controls, one-handed weapon picker and readable pause menu. A browser may deny orientation lock or hide its fullscreen API. Rotate manually if needed.
-- Check the 3D and Lite graphics paths, a bot match, the two solo links and the credits link. Use a separate test room for each group.
+- Check Free roam in 3D and Lite. Confirm the character starts in third person with empty hands, the camera follows on foot, and no room requests are sent. Toggle fullscreen from home, lobby and the in-game menu. Verify that a return to Practice restores the match camera and HUD.
+- Check the credits link and the original direct paths `/walk/` and `/passport/`. Only Free roam appears below the room actions on the home screen.
 
 ## Node server
 

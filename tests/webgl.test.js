@@ -118,3 +118,101 @@ test('WebGL 2 draws hands and the shoulder view, and G restores bounced light', 
   assert.ok(moved>total*.2,'V should move the camera');
   assert.ok(body>total*.005,'the local body should be visible in third person');
 });
+
+test('Free roam renders a moving unarmed body in the WebGL campus and a clear first-person view',
+  {timeout:150000},async t=>{
+  const server=createServer().listen(0,'127.0.0.1');
+  await once(server,'listening');
+  let browser;
+  t.after(async()=>{
+    await browser?.close();
+    await new Promise(resolve=>server.close(resolve));
+  });
+  browser=await chromium.launch({
+    executablePath:process.env.CHROMIUM || (existsSync('/usr/bin/chromium')?'/usr/bin/chromium':undefined),
+    chromiumSandbox:true,headless:true,
+    args:['--enable-unsafe-swiftshader','--use-gl=angle','--use-angle=swiftshader']
+  });
+  const capture=process.env.ARENA_CAPTURES;
+  const page=await browser.newPage({viewport:capture?{width:896,height:504}:{width:448,height:252},hasTouch:true});
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('console',m=>{if(m.text().includes('Using Lite graphics'))errors.push(m.text());});
+  await page.addInitScript(()=>{
+    localStorage.setItem('arena-quiet','1');
+    Object.defineProperty(document,'fullscreenEnabled',{value:false});
+  });
+  await page.goto('http://127.0.0.1:'+server.address().port);
+  await page.selectOption('#quality','full');
+  const result=await page.evaluate(async capture=>{
+    const byId=id=>document.getElementById(id);
+    const request=window.requestAnimationFrame;
+    let draw;
+    window.requestAnimationFrame=fn=>{draw=fn;return 1;};
+    try {
+      await byId('roam').onclick();
+      const canvas=byId('scene').querySelector('canvas');
+      const gl=canvas?.getContext('webgl2');
+      if (!gl || byId('bounce').hidden || !draw) throw Error('Expected the WebGL 2 campus');
+      const solve=ArenaPose.character,first=ArenaPose.first;
+      let invisible=false,body=0,guns=0,hands=0,x=0,z=0;
+      ArenaPose.character=(p,fx,i)=>{
+        const rig=solve(p,fx,i);
+        if(!fx.roam || fx.actors.length!==1 || i!==0) throw Error('Expected one explorer');
+        if (rig.gun.length || rig.tip || fx.optic) guns++;
+        x=p.x;z=p.z;
+        if(invisible) for (const m of [...rig.body,...rig.hands]) m[12]+=2000;
+        return rig;
+      };
+      ArenaPose.first=(...args)=>{hands++;return first(...args);};
+      let time=performance.now();
+      function frame(ms=0) {
+        draw(time+=ms);
+        const pixels=new Uint8Array(gl.drawingBufferWidth*gl.drawingBufferHeight*4);
+        gl.readPixels(0,0,gl.drawingBufferWidth,gl.drawingBufferHeight,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+        if (gl.getError()!==gl.NO_ERROR || gl.isContextLost()) throw Error('WebGL draw failed');
+        return pixels;
+      }
+      const visible=frame(),origin=[x,z];
+      const png=capture?canvas.toDataURL():'';
+      invisible=true;
+      const empty=frame();
+      invisible=false;
+      let minY=Infinity,maxY=0;
+      for (let i=0;i<visible.length;i+=4) {
+        // A missing body must change pixels along the centreline, where the
+        // player stands. Exclude the long cast shadow on the pavement.
+        const u=(i/4%canvas.width)/canvas.width,v=1-Math.floor(i/4/canvas.width)/canvas.height;
+        if (Math.abs(u-.5)>.06 || v<.48 || v>.91) continue;
+        if (Math.abs(visible[i]-empty[i])+Math.abs(visible[i+1]-empty[i+1])+Math.abs(visible[i+2]-empty[i+2])>30) {
+          body++;minY=Math.min(minY,v);maxY=Math.max(maxY,v);
+        }
+      }
+      const key=(code,down)=>window.dispatchEvent(new KeyboardEvent(down?'keydown':'keyup',{code}));
+      key('KeyW',true);key('KeyF',true);key('KeyT',true);
+      frame(100);frame(100);
+      const travelled=Math.hypot(x-origin[0],z-origin[1]);
+      key('KeyW',false);key('KeyV',true);key('KeyV',false);
+      const fp=frame(34);
+      return {png,body:body/(visible.length/4),minY,maxY,guns,hands,travelled,
+        view:byId('view').textContent,colors:new Set(new Uint32Array(fp.buffer)).size};
+    } finally {
+      window.requestAnimationFrame=request;
+      byId('exit').click();
+    }
+  },!!capture);
+  if (capture) {
+    const fs=require('node:fs');
+    fs.mkdirSync(capture,{recursive:true});
+    fs.writeFileSync(require('node:path').join(capture,'explore-3d.png'),Buffer.from(result.png.split(',')[1],'base64'));
+  }
+  delete result.png;
+  t.diagnostic(JSON.stringify(result));
+  assert.deepEqual(errors,[]);
+  assert.ok(result.body>.005 && result.maxY-result.minY>.21);
+  assert.equal(result.guns,0);
+  assert.equal(result.hands,0);
+  assert.ok(result.travelled>1);
+  assert.equal(result.view,'1P');
+  assert.ok(result.colors>1000);
+});

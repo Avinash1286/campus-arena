@@ -17,7 +17,7 @@ function createPlay(send,leave,sound,stats) {
   const stepMs=1000/TICK_RATE;
   const markers=createArenaMarkers($('markers'));
   let rendererType='3d',currentMode=ArenaRules.find('solo'),colors=ARENA_COLORS;
-  let world,walker,renderer,active=false,model,latest,id,round,auth,session=0;
+  let world,walker,renderer,active=false,model,latest,id,round,auth,session=0,roaming=false;
   let yaw=0,pitch=0,slot=0,menu=false,third=false,touch=matchMedia('(pointer:coarse)').matches;
   let aimLock=false,duckLock=false,sensitivity=1,lookKick=0,swayX=0,swayY=0;
   let trigger=false,tap=false,reload=false,jump=false,scope=false;
@@ -51,15 +51,18 @@ function createPlay(send,leave,sound,stats) {
   function lite() {
     renderer?.dispose();
     rendererType='lite';$('bounce').hidden=true;
-    renderer=createMapView(canvas(),world,walker);
+    renderer=createMapView(canvas(),world,walker,roaming);
     return renderer.ready.then(()=>'Lite');
   }
-  async function init(quality) {
+  async function init(quality,explore=false) {
     const epoch=++session;
+    roaming=explore;
     if (!world) {
       const r=await fetch('world.json');
       if (!r.ok) throw Error('Missing game world');
-      world=await r.json();walker=ArenaGame.layout(world).walker;
+      const map=await r.json();
+      if (epoch!==session) return;
+      walker=ArenaGame.layout(map).walker;world=map;
       geometry=makeRadar();
     }
     if (epoch!==session) return;
@@ -72,12 +75,12 @@ function createPlay(send,leave,sound,stats) {
       const ext=gl.getExtension('WEBGL_debug_renderer_info');
       const software=ext && /swiftshader|llvmpipe|software rasterizer/i.test(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL));
       if (software && quality==='auto') return lite();
-      const current=await createRenderer(target,quality);
+      const current=await createRenderer(target,quality,roaming);
       if (epoch!==session) {current.dispose();return;}
       renderer=current;rendererType='3d';$('bounce').hidden=false;
       target.addEventListener('webglcontextlost',e=>{
         e.preventDefault();
-        if (target.isConnected) lite();
+        if (epoch===session && target.isConnected) lite();
       });
       return quality==='native'?'Native':'3D';
     } catch (e) {
@@ -107,7 +110,9 @@ function createPlay(send,leave,sound,stats) {
     put('camera',third?'Third person':'First person');
   }
   function changeMode() {
-    third=!third;showMode();save('arena-view',third?'3':'1');sound.play('click',.18);
+    third=!third;showMode();
+    if (!roaming) save('arena-view',third?'3':'1');
+    sound.play('click',.18);
   }
   showMode();
   $('sensitivity').value=remembered('arena-aim','100');
@@ -153,15 +158,15 @@ function createPlay(send,leave,sound,stats) {
     if (!active || latest.phase==='paused') return;
     clear();
     if (value) {
-      put('headline','Match menu');
-      put('detail','The round continues while the menu is open.');
+      put('headline',roaming?'Free roam':'Match menu');
+      put('detail',roaming?'Paused · Thapathali Campus':'The round continues while the menu is open.');
     }
     presentMenu(value);
     if (value) unlock();
   }
   function choose(i) {
     closePicker();
-    if (active && !menu && WEAPONS[i]) {
+    if (active && !menu && !roaming && WEAPONS[i]) {
       slot=i;aimLock=false;$('aim').setAttribute('aria-pressed','false');
     }
   }
@@ -252,15 +257,16 @@ function createPlay(send,leave,sound,stats) {
     if (['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Tab'].includes(e.code)) e.preventDefault();
     keys.add(e.code);
     if (e.repeat) return;
+    if (e.code==='Space') jump=true;
+    if (e.code==='KeyV') changeMode();
+    if (e.code==='KeyG') $('bounce').click();
+    if (e.code==='KeyM') $('mute').click();
+    if (roaming) return;
     if (e.code==='KeyT') action('throw');
     if (e.code==='KeyZ') action('pingMark');
     if (e.code==='KeyR') reload=true;
-    if (e.code==='Space') jump=true;
     if (e.code==='KeyF') tap=true;
-    if (e.code==='KeyV') changeMode();
-    if (e.code==='KeyG') $('bounce').click();
     if (e.code==='KeyQ') choose((slot+1)%WEAPONS.length);
-    if (e.code==='KeyM') $('mute').click();
     if (e.code==='Tab') showScores(true,tablePinned);
     if (/^Digit[1-6]$/.test(e.code)) choose(+e.code.slice(-1)-1);
   });
@@ -288,7 +294,7 @@ function createPlay(send,leave,sound,stats) {
     if (menu || !active || e.target.closest('#table') || game.classList.contains('picking')) return;
     touch=e.pointerType!=='mouse';
     if (!touch && e.button===1) {e.preventDefault();action('pingMark');return;}
-    if (!touch && e.button===2) {
+    if (!roaming && !touch && e.button===2) {
       if (!e.target.closest('button')) {scope=true;lock();}
       return;
     }
@@ -300,7 +306,10 @@ function createPlay(send,leave,sound,stats) {
       stick=e.pointerId;push(e);
     } else {
       const point={id:e.pointerId,x:e.clientX,y:e.clientY};
-      if (button || !touch) {
+      if (roaming) {
+        if (!drag) drag=point;
+        if (!touch) lock();
+      } else if (button || !touch) {
         if (touch && firePointer) return;
         trigger=tap=true;firePointer=point;
         if (!touch && !document.pointerLockElement) lock();
@@ -325,7 +334,7 @@ function createPlay(send,leave,sound,stats) {
   // Listen for the additional buttons too, without duplicating a touch tap
   // or firing when the player is clicking a menu or the score table.
   game.addEventListener('mousedown',e=>{
-    if (!active || menu || touch || game.classList.contains('picking') ||
+    if (!active || menu || roaming || touch || game.classList.contains('picking') ||
         e.target.closest('button,#table,#pad')) return;
     if (e.button===2) scope=true;
     if (e.button===0 && (e.buttons&~1)) {trigger=tap=true;lock();}
@@ -363,7 +372,7 @@ function createPlay(send,leave,sound,stats) {
   }
   function tick(now) {
     const action=input(),{cmd,fired:shot,p,previous}=model.step(action);
-    send(cmd);
+    if (!roaming) send(cmd);
     if (p.respawn || p.away) return;
     if (shot && (p.shots>lastShot || now-fired>WEAPONS[p.weapon].interval*stepMs*1.4)) localFire(p,now);
     if (p.weapon!==previous.weapon) {sound.cancelMagazine();drawWeapon(p.weapon);}
@@ -408,7 +417,7 @@ function createPlay(send,leave,sound,stats) {
   let tossAt=-1e6,tossLife=-1,pingAt=-1e6,toastAt=-1e6,notice='',jolt=0;
   let supplies=[],snapshotTime=0,throwTimes=[];
   function action(type) {
-    if (!active || menu || latest?.phase!=='play' || !auth?.hp || auth.respawn || auth.away) return;
+    if (roaming || !active || menu || latest?.phase!=='play' || !auth?.hp || auth.respawn || auth.away) return;
     const now=performance.now();
     const data={type,round,yaw,pitch:clamp(pitch+lookKick,-1.31,1.31),third};
     if (type==='throw') {
@@ -572,6 +581,35 @@ function createPlay(send,leave,sound,stats) {
     }
   }
 
+  function begin(now) {
+    clear();active=true;game.hidden=false;
+    document.body.classList.add('playing');
+    presentMenu(false);
+    pingAt=tossAt=toastAt=-1e6;tossLife=-1;jolt=0;throwTimes=[];
+    frames=0;lastMeasure=lastFrame=now;lastCount=0;acc=0;nextHUD=0;
+    hit=hurt=tagged=fired=-1e6;
+    shownFeed='';shownScore='';$('feed').replaceChildren();
+    steps=[];flashes=[];trails=[];detection=[];supplies=[];
+    stoneShots.fill(0);vestShots.fill(0);impactShots.fill(0);
+    kick=lookKick=land=swayX=swayY=0;zoom=1;elapsed=0;lastBob=0;
+    showHint=now+4200;put('hint','');
+    showMode();
+    debris=roaming?null:createDebris(walker,world,sound);
+    sound.setWorld(world,walker);
+    cancelAnimationFrame(anim);anim=requestAnimationFrame(draw);
+  }
+
+  function roam() {
+    id=0;colors=ARENA_COLORS;
+    model=ArenaRoam.create(world,walker);
+    auth=model.mine;latest={phase:'play',match:{}};
+    yaw=auth.yaw;pitch=auth.pitch;third=true;
+    game.dataset.phase='play';
+    game.classList.remove('ember');
+    $('objective').hidden=$('ping').hidden=true;
+    begin(performance.now());
+  }
+
   function update(msg,playerId) {
     if (msg.phase==='lobby' || msg.phase==='end') {hide();return;}
     if (!msg.match?.players[playerId]) return;
@@ -580,30 +618,18 @@ function createPlay(send,leave,sound,stats) {
     const beginning=!active || round!==msg.round;
     const first=beginning || (latest?.phase==='countdown' && msg.phase==='play');
     if (beginning) {
-      clear();active=true;game.hidden=false;
-      document.body.classList.add('playing');
-      presentMenu(false);
       round=msg.round;id=playerId;
       currentMode=ArenaRules.find(msg.match.mode);
       const team=!!msg.match.teamScores;
       colors=team?msg.match.players.map(p=>ArenaRules.TEAM_COLORS[p?.team]||'#aaa'):ARENA_COLORS;
       put('goal','First to '+currentMode.goal);
       $('objective').hidden=$('ping').hidden=!team;
-      pingAt=tossAt=toastAt=-1e6;tossLife=-1;jolt=0;throwTimes=[];
       game.classList.toggle('ember',team && mine.team===1);
-      showMode();
       model=ArenaPrediction.create(world,id,!!msg.practice);
-      frames=0;lastMeasure=lastFrame=now;lastCount=0;acc=0;lastShot=mine.shots;
+      lastShot=mine.shots;
       lastEvent=msg.match.events.at(-1)?.id||0;
       lastTag=msg.match.feed.at(-1)?.id||0;
-      hit=hurt=tagged=fired=-1e6;
-      shownFeed='';shownScore='';$('feed').replaceChildren();
-      steps=[];flashes=[];trails=[];detection=[];
-      stoneShots.fill(0);vestShots.fill(0);impactShots.fill(0);
-      kick=lookKick=land=0;zoom=1;elapsed=0;lastBob=0;
-      debris=createDebris(walker,world,sound);
-      sound.setWorld(world,walker);
-      cancelAnimationFrame(anim);anim=requestAnimationFrame(draw);
+      begin(now);
     }
     if (first) showHint=now+4200;
     if (msg.phase==='paused') {
@@ -718,6 +744,7 @@ function createPlay(send,leave,sound,stats) {
       s.land=(s.land||0)*Math.exp(-dt/126);
       if(p.slide && !s.slide && i!==id) sound.play('slide',.25,1,p);
       s.slide=p.slide;
+      if (roaming) s.glide=p.slide?Math.min(1,p.slide/6):Math.max(0,(s.glide||0)-dt/130);
       const dx=p.x-s.x,dz=p.z-s.z;
       let dist=Math.hypot(dx,dz);
       // Corrections and teleports aren't strides. Measure only grounded travel.
@@ -735,6 +762,16 @@ function createPlay(send,leave,sound,stats) {
     }
   }
   function hud(now,me,players,optic) {
+    if (roaming) {
+      put('hint',menu || now>=showHint || document.pointerLockElement ? '' :
+        touch?'Left pad to move · Drag to look':'WASD to move · Click to look · V to switch view');
+      if (now>=nextHUD) {
+        radar(me,players,now);
+        markers.bearing?.($('compass'),me.yaw,[],me);
+        nextHUD=now+70;
+      }
+      return;
+    }
     const counting=latest.phase==='countdown',gun=WEAPONS[me.weapon];
     put('banner',counting ? Math.max(1,Math.ceil(latest.wait/1000)) :
       auth.respawn ? 'Respawn in '+Math.ceil(auth.respawn/TICK_RATE) :
@@ -792,7 +829,7 @@ function createPlay(send,leave,sound,stats) {
   }
   function draw(now) {
     if (!active) return;
-    const dt=clamp(now-lastFrame,0,100);
+    const dt=roaming && (menu || game.inert) ? 0 : clamp(now-lastFrame,0,100);
     frameAverage=mix(frameAverage,dt,.04);
     lastFrame=now;
     if (latest.phase==='play') {
@@ -805,10 +842,10 @@ function createPlay(send,leave,sound,stats) {
     const step=steps[id];
     const bob=step ? Math.sin(Math.PI*(step.total-.5))*step.weight : 0;
     lastBob=mix(lastBob,bob,1-Math.exp(-dt/55));
-    const magnification=WEAPONS[me.weapon].zoom;
-    zoom=ArenaGear.designs[me.weapon].glass || me.equip || me.respawn ? 1 :
+    const magnification=roaming?1:WEAPONS[me.weapon].zoom;
+    zoom=roaming || ArenaGear.designs[me.weapon].glass || me.equip || me.respawn ? 1 :
       mix(zoom,1+me.ads*(magnification-1),1-Math.exp(-dt/48));
-    const cam=camera(walker,world,me,third,me.ads);
+    const cam=roaming?ArenaRoam.camera(walker,world,me,third):camera(walker,world,me,third,me.ads);
     const motion=reduceMotion.matches?.18:1;
     if (jolt>.001) {
       cam.y+=Math.sin(now*.149)*.31*jolt*motion;
@@ -816,15 +853,15 @@ function createPlay(send,leave,sound,stats) {
       jolt*=Math.exp(-dt/118);
     }
     if (!third) cam.y+=(.063*lastBob*(1-me.ads)-land)*motion;
-    const fx={now,dt,id,actors:players,view:cam,zoom,third:third && cam.distance>6,bounce,flashes,steps,colors,elapsed,objectives:latest.match.objectives,
+    const fx={now,dt,id,roam:roaming,actors:players,view:cam,zoom,third:third && cam.distance>6,bounce,flashes,steps,colors,elapsed,objectives:latest.match.objectives,
       supplies,marks:latest.marks||[],grenades:[],blasts:[],throws:throwTimes.map(t=>now-t),
       swayX:swayX*motion,swayY:swayY*motion,land:land*motion,low:frameAverage>38,kick,bob:lastBob*motion,
-      fire:clamp(1-(now-fired)/90,0,1),trails,debris:debris.update(now,dt),damage:clamp(1-(now-hurt)/290,0,1)};
-    fx.optic=ArenaPose.optic(me,fx,innerWidth/Math.max(1,innerHeight));
+      fire:clamp(1-(now-fired)/90,0,1),trails,debris:debris?.update(now,dt) || [],damage:clamp(1-(now-hurt)/290,0,1)};
+    fx.optic=roaming?null:ArenaPose.optic(me,fx,innerWidth/Math.max(1,innerHeight));
     if(fx.optic)zoom=fx.zoom=1+fx.optic.amount*(magnification-1);
-    projectiles(fx,now);
+    if (!roaming) projectiles(fx,now);
     renderer.draw(me,players,fx);
-    const objective=markers.draw(me,players,fx,latest.match,latest.peers,rendererType);
+    const objective=!roaming && markers.draw(me,players,fx,latest.match,latest.peers,rendererType);
     if (objective) put('objective',objective);
     hud(now,me,players,fx.optic);
     if (trails.length && now-trails[0].when>680) trails=trails.filter(t=>now-t.when<=680);
@@ -844,6 +881,10 @@ function createPlay(send,leave,sound,stats) {
   function dispose() {
     session++;hide();
     renderer?.dispose();renderer=null;scene.replaceChildren();
+    if (roaming) {
+      roaming=false;third=remembered('arena-view','1')==='3';
+      showMode();
+    }
   }
-  return {init,update,hide,dispose,clear};
+  return {init,roam,update,hide,dispose,clear};
 }

@@ -24,7 +24,10 @@ function client(delay,jitter,drive) {
   };
 }
 
-test('a slow peer can stall and recover while rivals keep moving and firing through a reload',async()=>{
+test('a slow peer can stall and recover while rivals keep moving and firing through a reload',async t=>{
+  // The room code also chooses a starting lane. Keep this reload test on
+  // a lane where the runner cannot collect ammunition during the burst.
+  t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(0));
   const start=42;
   const shooter=client(48,12,(n,display)=>{
     const input={...controls,fire:n>=start && n<270};
