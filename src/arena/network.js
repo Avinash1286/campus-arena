@@ -14,7 +14,7 @@ const ArenaNetwork=(()=>{
     },get stats(){return {label,rtt,jitter,rate};}};
   }
   function merge(previous,input) {
-    if (!previous || previous.round!==input.round) return input;
+    if (!previous || previous.round!==input.round || previous.life!==input.life) return input;
     return {...input,fire:input.fire || previous.fire,reload:input.reload || previous.reload,
       jump:input.jump || previous.jump};
   }
@@ -112,9 +112,24 @@ const ArenaNetwork=(()=>{
       }
     };
   }
-  // A lost welcome opens a new channel with the old token. Keep the same
-  // request ID until the tab receives the replacement credentials.
+  // A welcome can get lost after the server has rotated the seat token.
+  // Keep the matching request ID over a refresh and in memory when the
+  // browser blocks storage. A different seat must get a fresh ID.
   let rejoin;
+  function rejoinId(code,token) {
+    if (rejoin?.code===code && rejoin.token===token) return rejoin.id;
+    let saved;
+    try {saved=JSON.parse(sessionStorage.getItem('rejoin:'+code));} catch {}
+    const id=saved?.token===token && /^[0-9a-f-]{36}$/.test(saved.id) ? saved.id : crypto.randomUUID();
+    rejoin={code,token,id};
+    try {sessionStorage.setItem('rejoin:'+code,JSON.stringify({token,id}));} catch {}
+    return id;
+  }
+  function forgetRejoin(code) {
+    if (!code) return;
+    if (rejoin?.code===code) rejoin=null;
+    try {sessionStorage.removeItem('rejoin:'+code);} catch {}
+  }
   // Pipeline motion deltas and reject stale responses. Keep lobby operations
   // serial, and reserve a fourth in-flight request for a trigger or jump edge.
   function edge() {
@@ -122,7 +137,7 @@ const ArenaNetwork=(()=>{
     let started=-1e5, inflight=0, phase='lobby', block=false, urgent=false, nextTry=0;
     let previousFire=false,lastWeapon=-1,stream,roster=8,triggerAt=-1e5;
     const clock=meter('Edge'),retried=new WeakSet();
-    let reconnectTimer,reconnects=0;
+    let reconnectTimer,reconnects=0,rejoining;
     let rescueAt=Infinity,rescuing=false,acked=0;
     // Keep the current seat and round over HTTP while a new socket opens.
     // Spread retries across the room. A blocked socket should settle into
@@ -222,7 +237,8 @@ const ArenaNetwork=(()=>{
           if (msg.type==='welcome') {
             credentials={code:msg.code,token:msg.token};
             if (msg.stream) connectStream(msg.id);
-            rejoin=null;
+            forgetRejoin(msg.code);
+            rejoining=null;
           }
           if (msg.type==='state') {
             if (msg.revision<=revision) continue;
@@ -251,8 +267,8 @@ const ArenaNetwork=(()=>{
       open(enter){
         const {code,token}=enter;
         if (token && !enter.create) {
-          if (rejoin?.code!==code || rejoin?.token!==token) rejoin={code,token,id:crypto.randomUUID()};
-          enter={...enter,rejoinId:rejoin.id};
+          rejoining=code;
+          enter={...enter,rejoinId:rejoinId(code,token)};
         }
         control.push({...enter,compact:true});schedule(true);
       },
@@ -275,11 +291,11 @@ const ArenaNetwork=(()=>{
       },
       close(leaving) {
         stopped=true;clearTimeout(timer);clearTimeout(reconnectTimer);stream?.close();
-        if (leaving) rejoin=null;
+        if (leaving) forgetRejoin(rejoining);
         if (leaving && credentials.token) post([{type:'leave'}],true).catch(()=>{});
       }
     };
     return channel;
   }
-  return {socket,edge};
+  return {socket,edge,forgetRejoin};
 })();

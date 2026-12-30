@@ -37,6 +37,7 @@ test('Free roam gloves meet the cuffs throughout the stride, crouch, slide and j
     if(vertices[k+1]<-.7)fingers[vertices[k+10]].push(vertices.slice(k,k+3));
   assert.ok(fingers.every(tips=>tips.length>0));
   for(const motion of [{},{vz:-28},{vz:28},{vx:-28},{vz:-46,sprint:true},{crouch:1},
+    {vx:-16.63,vz:6.89,crouch:.65},{vz:18,crouch:.65},
     {vx:14,crouch:1},{vz:-14,crouch:1},{vz:-36,crouch:1,slide:26},
     {grounded:false,vy:22},{grounded:false},{grounded:false,vy:-22},{land:.72}]) {
     for(let k=0;k<16;k++) {
@@ -82,6 +83,21 @@ test('empty hands rest by the thighs, swing opposite the feet and fold up in a s
   assert.ok(flying.hands[1][12]>idle.hands[1][12]+.6);
 });
 
+test('shoulders counter-rotate the belt and the hands oppose the feet over a full stride',()=>{
+  for(const vz of [-28,28,-14,-46]) {
+    for(let frame=0;frame<48;frame++) {
+      const {body,hands}=sample({vz,sprint:vz===-46,crouch:vz===-14?1:0},frame/24);
+      const feet=body[9][14]-body[12][14],arms=hands[0][14]-hands[1][14];
+      assert.ok(feet*arms<.5,'same-side arm and foot leading together');
+      const shoulders=body[3][14]-body[5][14],hips=body[7][14]-body[10][14];
+      assert.ok(shoulders*hips<.004,'shoulders moving with the belt');
+      // After each strike, weight transfers onto the supporting leg.
+      if(frame===17)assert.ok(body[0][12]<0,'weight did not move left');
+      if(frame===41)assert.ok(body[0][12]>0,'weight did not move right');
+    }
+  }
+});
+
 test('letting go of crouch mid-slide brings the trailing hand back over several frames',()=>{
   const arm=({hands,body})=>sub(pos(hands[0]),pos(body[3]));
   const start=arm(sample({crouch:1,slide:24}));
@@ -120,6 +136,16 @@ test('only the body and empty gloves reach the color and sun passes, even near a
     assert.deepEqual(calls.splice(0),distance>6?[13,2]:[]);
     assert.equal(models.first(p,frame,1),null);
   }
+  // Actors outside the shadow map need one foot placement solve across both
+  // color passes, even when the second view magnifies the actor.
+  let checks=0;
+  const frame={...fx,floor:()=>{checks++;return 0;}};
+  frame.poses=models.shadows([p],frame,program(),[200,200,1]);
+  assert.equal(checks,0);
+  models.draw(p,[p],frame,view);
+  models.draw(p,[p],frame,{...view,objective:true});
+  assert.equal(checks,2);
+  assert.deepEqual(calls.splice(0),[13,2,13,2]);
   models.shadows([p],{...fx,roam:false},program(),[0,0,1]);
   assert.deepEqual(calls,[13,5,3],'armed shadow was lost on return to combat');
 });

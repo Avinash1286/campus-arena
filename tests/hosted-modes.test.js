@@ -48,7 +48,7 @@ async function hosted(t,mode,capacity) {
   const seats=[];
   for(let id=0;id<capacity;id++) {
     const options=id ? {code:seats[0].code} : {create:true,capacity,mode};
-    const {welcome,state}=await post({},{type:'enter',version:2,compact:true,name:'Player '+id,...options});
+    const {welcome,state}=await post({},{type:'enter',version:wire.VERSION,compact:true,name:'Player '+id,...options});
     assert.equal(welcome.type,'welcome');
     assert.equal(welcome.id,id);
     assert.equal(state.phase,'lobby');
@@ -64,19 +64,20 @@ async function hosted(t,mode,capacity) {
 // Steer using only the same decoded snapshot a remote player sees.
 function controls({mode,players,objectives},id) {
   const me=players[id];
-  const yaw=({x,z})=>Math.atan2(x-me.x,me.z-z);
   if(mode==='flags') {
     const [home,away]=objectives.flags;
     const target=away.home ? away : home;
     // Pass the stationary defender to one side on both legs of the run.
-    return {forward:1,yaw:yaw({x:target.x+4,z:target.z})};
+    const defender=players[1],x=defender.x-home.x,z=defender.z-home.z;
+    const scale=4.5/Math.hypot(x,z);
+    return chase(me,{x:target.x-z*scale,z:target.z+x*scale});
   }
   if(mode==='posts' || mode==='shift') {
     // Claim every post. In Moving zone, hold just the first ring and win on time.
     const ring=mode==='posts' ? objectives.zones.findLast(z=>z.owner===-1) :
       !me.points && objectives.zones[0];
     if(ring && Math.hypot(ring.x-me.x,ring.z-me.z)>ring.radius*.7)
-      return {forward:1,yaw:yaw(ring)};
+      return chase(me,ring);
     return;
   }
   if(mode==='collect' && objectives.badges.length)
@@ -94,6 +95,8 @@ const capacities={solo:3,teams:7,posts:5,shift:2,collect:4,flags:8};
 const input=(round,seq,action)=>({type:'input',round,seq,forward:0,right:0,yaw:0,pitch:0,...action});
 for(const [mode,capacity] of Object.entries(capacities)) test('hosted '+rules.find(mode).title+' through rematch',async t=>{
   const {goal}=rules.find(mode);
+  // Run each mode on a repeatable campus formation.
+  t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(7));
   let now=1_750_000_000_000;
   t.mock.method(Date,'now',()=>now);
   const {seats,poll}=await hosted(t,mode,capacity);
@@ -134,7 +137,7 @@ for(const [mode,capacity] of Object.entries(capacities)) test('hosted '+rules.fi
   const deadline=now+181_000;
   while(state.phase==='play' && now<deadline) {
     const action=controls(state.match,player.id);
-    now+=action?250:1000;
+    now+=action?(action.forward?120:250):1000;
     state=action ? await poll(player,input(1,++seq,action)) : await poll(player);
     if(now-heartbeat>=5000) {
       for(const seat of observers)assert.deepEqual((await poll(seat)).match,state.match);
@@ -158,11 +161,16 @@ for(const [mode,capacity] of Object.entries(capacities)) test('hosted '+rules.fi
   const replay=await ready(2);
   assert.notDeepEqual(replay.players.map(p=>p && [p.x,p.z]),initial.players.map(p=>p && [p.x,p.z]));
   // Fresh scores, magazines and objectives on a new formation.
-  const reset=m=>({...m,players:m.players.map(p=>{
+  assert.notEqual(replay.area,initial.area);
+  const clean=p=>{
     if(!p)return p;
     const {x,z,y,yaw,...state}=p;
     return state;
-  })});
+  };
+  const reset=({area,players,objectives,...match})=>({
+    ...match,players:players.map(clean),objectives:objectives && {...objectives,
+      zones:objectives.zones.map(clean),flags:objectives.flags.map(clean)}
+  });
   assert.deepEqual(reset(replay),reset(initial));
   assert.equal((await poll(player)).phase,'play');
   now+=50;

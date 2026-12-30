@@ -68,7 +68,7 @@ test('Node spends one grenade in both snapshots and an ammo case only restocks f
     assert.deepEqual(packet.match.players.map(p=>p.grenades),[0,1]);
     assert.equal(packet.match.grenades.length,1);
   }
-  const ammo=layout(world).supplies.find(s=>s.kind==='ammo');
+  const ammo=layout(world).spawns.area(packets[0].match.area).supplies.find(s=>s.kind==='ammo');
   Object.assign(room.match.peek()[0],{x:ammo.x,z:ammo.z,y:ammo.y+world.eye,ammo:3});
   room.advance(3034);
   const p=room.match.peek()[0];
@@ -117,7 +117,7 @@ test('Worker rejects stale throws across death, a checkpoint, a pause and a rota
   // becomes visible when tagged, before the new body can act.
   let state;
   for (let seq=1;seq<=12;seq++) {
-    await send(a,{type:'input',seq,round:1,yaw:0,pitch:0,right:0,forward:0,aim:true,fire:true});
+    await send(a,{type:'input',seq,round:1,yaw:start.match.players[0].yaw,pitch:0,right:0,forward:0,aim:true,fire:true});
     now+=75;
     state=await send(b);
     if (state.match.players[1].respawn) break;

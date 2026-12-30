@@ -19,7 +19,8 @@ async function render() {
   });
   try {
     const page=await browser.newPage();
-    for(const file of ['src/walk/core.js','src/arena/movement.js','src/arena/rules.js','src/arena/spawns.js','server/duel.js',
+    for(const file of ['src/walk/core.js','src/arena/movement.js','src/arena/rules.js','src/arena/navigation.js',
+                         'src/arena/spawns.js','server/duel.js',
                          'src/arena/effects.js','src/arena/models.js']) {
       await page.addScriptTag({path:path.join(project,file)});
     }
@@ -74,20 +75,20 @@ async function render() {
           const gun=roam?0:hand?row:row>10?row-10:0;
           const low=!hand && (row===7||row===9||row>=16);
           const p={weapon:gun,x:0,y:low?6.75:10,z:0,crouch:+low,slide:!hand&&row===9?26:0,
-            vx:0,vy:0,vz:-31,grounded:hand||row!==8,yaw:hand?0:col*Math.PI/4,pitch:0,
+            vx:0,vy:0,vz:0,grounded:hand||row!==8,yaw:hand?0:col*Math.PI/4,pitch:0,
             equip:0,ads:+(hand && col===1),reload:!roam && (hand?col===2:row===10)?ArenaGame.WEAPONS[gun].reload*.545:0};
           const stride=row>=1 && row<=6;
           const fx={id:0,now:1400,elapsed:0,land:0,swayX:0,swayY:0,bob:0,
-            colors:[hand?'#bce858':'#ff00fa'],steps:[{total:(row-1)/3,weight:+stride}],
+            colors:[hand?'#bce858':'#ff00fa'],steps:[{total:stride?(row-1)/3:0,weight:+stride}],
             kick:hand&&col===3?.62:0,flashes:hand&&col===3?[1361]:[]};
-          if(roam) {
-            // Rows 0–9 mirror the player atlas. Six sprint and four crouch
-            // strides replace the weapon poses. All columns walk forwards.
-            const sprint=row>=10 && row<16,duck=row>=16;
+          if(!hand) {
+            // Preserve the same gait from all eight viewing angles. A fixed
+            // world velocity would bake a strafe and backpedal in other columns.
+            const sprint=roam && row>=10 && row<16,duck=roam && row>=16;
             const speed=sprint?46:duck?14:stride||row===8||row===9?28:0;
             p.vx=speed*Math.sin(p.yaw);p.vz=-speed*Math.cos(p.yaw);
             p.sprint=sprint;
-            fx.roam=true;
+            fx.roam=roam;
             fx.steps[0]={total:sprint?(row-10)/3:duck?(row-16)/2:stride?(row-1)/3:0,
               weight:duck?14/27:+(stride||sprint),sprint:+sprint};
           }

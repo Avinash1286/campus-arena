@@ -57,6 +57,12 @@ body.playing>main,body.playing>footer,body.playing>header { visibility:hidden }
 #cross::after,#hit::after { transform-origin:center 13px; transform:rotate(90deg) }
 #hit { width:4px; height:4px; transform:rotate(45deg) scale(1.55); color:var(--lime); opacity:0 }
 #hit.critical { color:#ffb543; transform:rotate(45deg) scale(1.87) }
+#damage { position:absolute; left:calc(50% + clamp(28px,4.5vmin,44px)); top:calc(50% + 6px);
+  width:5ch; height:1.25em; font:900 clamp(15px,2.6vmin,24px)/1.25 var(--mono); text-align:left;
+  color:#f4fff8; text-shadow:0 1px 2px #001215,0 0 5px #001215,0 2px 9px #001215;
+  transform-origin:left center; opacity:0; pointer-events:none }
+#damage.critical { color:#ffbf58 }
+.roaming #damage { display:none }
 #wedge { width:150px; height:150px; position:absolute; left:calc(50% - 75px); top:calc(50% - 75px); border-radius:50%;
   border-top:5px solid #ff633e; border-left:5px solid transparent; border-right:5px solid transparent; opacity:0 }
 #banner,#hint { position:absolute; left:50%; transform:translateX(-50%); text-align:center; text-shadow:0 2px 6px #000b }

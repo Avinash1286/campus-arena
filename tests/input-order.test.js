@@ -24,7 +24,8 @@ function play() {
     tick(){room.advance(now+=1000/60);}
   };
 }
-const shot=[1,1,0,0,1,0], reload=[2,4,1.2,.3,2,0], jump=[1,2,0,0,1,0];
+// All fixtures in this file share a deterministic room code and opening lane.
+const shot=[1,1,play().player.yaw,0,1,0], reload=[2,4,1.2,.3,2,0], jump=[1,2,0,0,1,0];
 
 for (const order of ['normal','same tick','reordered']) {
   function deliver(game,first,second) {
@@ -177,4 +178,24 @@ test('jump and duck requested together still obey the crouch restriction',()=>{
   game.tick();
   assert.equal(game.player.grounded,true);
   assert.ok(game.player.crouch>0);
+});
+
+test('the new life keeps its exit heading until a fresh movement command arrives',()=>{
+  const game=play();
+  const stale={life:0,forward:1,yaw:-1.37,fire:true};
+  game.send({...stale,seq:1});
+  Object.assign(game.player,{hp:0,deaths:1,respawn:1});
+  game.tick();
+  const {x,z,yaw}=game.player;
+  assert.ok(game.player.protection);
+  for(let i=0;i<5;i++) {
+    if(i===2)game.send({...stale,seq:2,pulses:[[2,1,-1.37,.2,1,0]]});
+    game.tick();
+    const p=game.player;
+    assert.deepEqual([p.x,p.z,p.yaw,p.shots],[x,z,yaw,0]);
+  }
+  game.send({seq:3,life:1,forward:1,yaw:1.45});
+  game.tick();
+  assert.ok(game.player.vx>0);
+  assert.equal(game.seat.ack,3);
 });

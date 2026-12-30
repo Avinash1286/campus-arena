@@ -16,7 +16,9 @@ const right={...listener,x:20};
 function fixture(storage=new Map()) {
   const nodes=[],sources=[],events={},requests=[],rays=[];
   const state={ok:true,resumes:0,decodes:0,opened:0};
-  const param=()=>({value:0,setTargetAtTime(value){this.value=value;}});
+  const param=()=>({value:0,setTargetAtTime(value,when,decay){
+    this.target={initial:this.value,value,when,decay};this.value=value;
+  }});
   function node(kind,...params) {
     const n={kind,outputs:[],connect(dest){this.outputs.push(dest);return dest;},disconnect(){this.outputs=[];}};
     for (const key of params) n[key]=param();
@@ -195,7 +197,7 @@ test('batched reports are staggered per shooter and cannot spill into the next r
   const f=fixture(),s=f.create();
   await s.unlock();s.setWorld({},{});s.listen(listener);
   const now=f.context.currentTime;
-  const reports=()=>f.active().filter(src=>src.offset===cues.compact[0]).map(src=>src.time);
+  const reports=()=>f.active().filter(src=>src.offset===cues.compact[0]+.007).map(src=>src.time);
   for(let i=0;i<8;i++)s.shot(1,right,0);
   const burst=reports();
   assert.equal(burst.length,4);
@@ -209,6 +211,34 @@ test('batched reports are staggered per shooter and cannot spill into the next r
   s.setWorld({},{});s.listen(listener);
   s.shot(1,right,0);s.shot(1);
   assert.deepEqual(reports(),[burst[0],now]);
+});
+
+test('weapon attack uses the audio clock, leaves room for the next report and never bleeds into adjacent cues',async()=>{
+  const f=fixture(),s=f.create();
+  await s.unlock();
+  for(const [slot,gun] of ArenaGame.WEAPONS.entries()){
+    const now=f.context.currentTime;
+    const index=f.sources.length;
+    s.shot(slot);
+    const report=f.sources[index],envelope=report.outputs[0].gain.target;
+    const [start,length]=cues[gun.key];
+    assert.equal(report.time,now);
+    assert.ok(report.offset>=start && report.offset<=start+.01);
+    assert.ok(Math.abs(report.offset+report.duration-start-length)<1e-8);
+    assert.ok(envelope.initial>.62 && envelope.initial<1 && envelope.value<envelope.initial);
+    assert.ok(envelope.when>now+.02 && envelope.when<now+gun.interval/60);
+    if(slot===2 || slot===3){
+      const click=f.sources[index+1];
+      assert.equal(click.offset,slot===2?cues.rack[0]:cues.bolt[0]);
+      assert.ok(click.time>now+.05 && click.time<now+.16);
+    }
+    f.context.currentTime+=2;
+  }
+  for(const [name,skip] of [['vest',.029],['impact',.007],['stone',.011]]) {
+    const src=s.play(name);
+    assert.equal(src.offset,cues[name][0]+skip);
+    assert.equal(src.duration,cues[name][1]-skip);
+  }
 });
 
 test('eight-player bursts retain nearby shots and local feedback under contention',async()=>{
@@ -239,40 +269,59 @@ test('Chromium renders the real bank with per-ear timing, attenuation and peak c
     const page=await browser.newPage();
     await page.addScriptTag({content:script});
     const mp3=readFileSync(resolve(__dirname,'../assets/arena/soundbank.mp3'),'base64');
-    const data=await page.evaluate(async ({mp3,cues,scale})=>{
+    const data=await page.evaluate(async ({mp3,cues,scale,weapons})=>{
       const bank=await new OfflineAudioContext(2,48000,48000).decodeAudioData(
         Uint8Array.from(atob(mp3),c=>c.charCodeAt(0)).buffer);
       window.fetch=async()=>({ok:true,arrayBuffer:async()=>bank,json:async()=>cues});
+      window.ArenaGame={WEAPONS:weapons};
+      // Deterministic playback speed leaves only path length and ear timing.
+      Math.random=()=>.5;
       window.ArenaMotion={METERS_PER_UNIT:scale,clamp:(x,a,b)=>Math.max(a,Math.min(x,b)),
         trace:(w,map,o,d,dist)=>map.blocked?1:dist};
-      async function render(x,z,blocked=false,burst=false,yaw=0) {
+      async function render(x,z,blocked=false,burst=false,yaw=0,slot=5) {
         const ctx=new OfflineAudioContext(2,48000,48000);
+        const resume=ctx.resume.bind(ctx);
         ctx.resume=async()=>{};
         ctx.decodeAudioData=async b=>b;
         window.AudioContext=function(){return ctx;};
         const sound=createArenaSound();
         await sound.unlock();
         if (blocked || burst) sound.setWorld({blocked},{});
+        // In a match the mixer is already running when the trigger is
+        // pressed. Advance through 48 render blocks of compressor startup.
+        const ready=ctx.suspend(.128),rendering=ctx.startRendering();
+        await ready;
+        const trigger=Math.round(ctx.currentTime*ctx.sampleRate);
         sound.listen({x:0,y:0,z:0,yaw});
         if (burst) {
           for (let i=0;i<8;i++) for (let j=0;j<5;j++) {
             sound.play('heavy',.61,1,i?{x,y:0,z}:null,.8,j*.1);
           }
           for (let j=0;j<5;j++) sound.play('vest',.6,1,null,0,j*.1);
-        } else sound.play('heavy',.61,1,{x,y:0,z});
-        const out=await ctx.startRendering();
+        } else sound.shot(slot,x || z ? {x,y:0,z} : null);
+        await resume();
+        const out=await rendering;
         return [0,1].map(channel=>{
           const samples=out.getChannelData(channel);
           const peak=samples.reduce((max,v)=>Math.max(max,Math.abs(v)),0);
           const index=samples.findIndex(v=>Math.abs(v)===peak);
           const rms=Math.sqrt(samples.reduce((sum,v)=>sum+v*v,0)/samples.length);
-          return {peak,index,rms};
+          const attack=samples.findIndex(v=>Math.abs(v)>.04)-trigger;
+          return {peak,index,rms,attack};
         });
       }
-      return {left:await render(-24,0),right:await render(24,0),front:await render(0,-24),
+      const reports=[];
+      for(let i=0;i<weapons.length;i++)reports.push(await render(0,0,false,false,0,i));
+      return {reports,left:await render(-24,0),right:await render(24,0),front:await render(0,-24),
         turned:await render(24,0,false,false,Math.PI),far:await render(0,-200),
         blocked:await render(0,-24,true),burst:await render(0,-12,false,true)};
-    },{mp3,cues,scale:ArenaMotion.METERS_PER_UNIT});
+    },{mp3,cues,scale:ArenaMotion.METERS_PER_UNIT,weapons:ArenaGame.WEAPONS});
+    for(const [slot,ears] of data.reports.entries()) {
+      // Chromium's compressor has a 6 ms lookahead. Every cue still needs
+      // to cross an audible threshold in under 12 ms at 48 kHz.
+      assert.ok(ears.every(c=>c.attack>=0 && c.attack<576),ArenaGame.WEAPONS[slot].key);
+      assert.ok(ears.every(c=>c.peak>.15 && c.peak<.98),ArenaGame.WEAPONS[slot].key);
+    }
     for (const [near,far] of [data.left,data.right.reverse(),data.turned]) {
       assert.ok(near.rms>2*far.rms);
       assert.ok(Math.abs(far.index-near.index-30)<=2);

@@ -26,7 +26,7 @@ const ArenaRules=(()=>{
     return match.winner!==-1 && match.winner===(team(match.mode)?match.players[id]?.team:id);
   }
   const active=p=>p && !p.away && !p.respawn && p.hp>0;
-  function objectives(mode,players,layout,saved,hz) {
+  function objectives(mode,players,layout,saved,hz,area=null) {
     const {walker,cx,cz}=layout;
     const scores=saved?.teamScores?.slice() || [0,0];
     const rules=find(mode),teams=team(mode);
@@ -34,16 +34,18 @@ const ArenaRules=(()=>{
     function zone(x,z,label,radius) {
       return {...home(x,z),label,radius,owner:-1,contested:false,claim:-1,progress:0,credit:0};
     }
-    // Follow the campus paths around the court. Even a later ring must
-    // leave every initial and respawn pad outside scoring distance.
+    // The area ID survives a checkpoint. Its flag homes stay fixed when a
+    // flag is carried, and later zone locations never touch a starting seat.
     const radius=19;
-    const track=mode!=='shift' ? [] : (layout.track ||= TRACK.filter(([x,z],i)=>i===0 || (walker.clear([cx+x,cz+z])>4 &&
+    const track=mode!=='shift'||area ? [] : (layout.track ||= TRACK.filter(([x,z],i)=>i===0 || (walker.clear([cx+x,cz+z])>4 &&
       !layout.pads?.some(([px,pz])=>Math.hypot(cx+x-px,cz+z-pz)<radius+3))));
-    // Mirror the outer rings and keep all spawn pads outside them. A sparse
-    // roster must not give either team an uncontested post at the start.
-    const areas=()=>mode==='posts'?[zone(-15,-28,'A',14),zone(0,0,'B',14),zone(15,28,'C',14)]:
-      mode==='shift'?[zone(0,0,'Zone',radius)]:[];
-    const flag=(team)=>({...home(0,team===0?69:-69),team,carrier:-1,home:true,expires:0});
+    function ring(index) {
+      const coords=area ? area.goals[index%area.goals.length] : home(...track[index%track.length]);
+      return {...zone(0,0,'Zone',radius),...coords};
+    }
+    const areas=()=>mode==='posts'?[[-15,-28],[0,0],[15,28]].map(([x,z],i)=>
+      ({...zone(x,z,'ABC'[i],14),...area?.goals[i]})):mode==='shift'?[ring(0)]:[];
+    const flag=team=>({...area?.goals[team]??home(0,team===0?69:-69),team,carrier:-1,home:true,expires:0});
     const markers=saved?.objectives ? structuredClone(saved.objectives) :
       {zones:areas(),badges:[],flags:mode==='flags'?[flag(0),flag(1)]:[],next:mode==='shift'?hz*25:0};
     function grant(team,amount,ids) {
@@ -105,8 +107,7 @@ const ArenaRules=(()=>{
       }
       // The last tick of each 25-second interval still belongs to the old ring.
       if(mode==='shift' && tick>=markers.next) {
-        const [x,z]=track[Math.floor(tick/(25*hz))%track.length];
-        markers.zones=[zone(x,z,'Zone',radius)];
+        markers.zones=[ring(Math.floor(tick/(25*hz)))];
         markers.next=tick+hz*25;
       }
     }

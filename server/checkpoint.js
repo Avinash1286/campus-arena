@@ -26,7 +26,7 @@ function record(names) {
 }
 
 const seat=record('name token send until ready loaded input ack lastInput seen actions lastEdge ackTick compact credit rejoin');
-const input=record('seq yaw pitch forward right sprint fire reload jump duck aim third weapon viewTick pulses seenEvent');
+const input=record('seq yaw pitch forward right sprint fire reload jump duck aim third weapon viewTick pulses seenEvent life');
 const action=record('seq yaw pitch viewTick weapon deadline duck fire jump reload third');
 const player=record('team points x z y yaw pitch vx vz vy grounded grace crouch sprint jumpHeld slide duckHeld '+
   'hp respawn protection away score deaths hits weapon mags ammo cooldown reload equip shots heat ads grenades');
@@ -124,17 +124,18 @@ function packCommand(command) {
   const a=command.actions[0];
   const mask=+a.sprint+2*a.fire+4*a.reload+8*a.jump+16*a.duck+32*a.aim+64*a.third;
   return [command.at,command.token,a.round,a.seq,a.yaw,a.pitch,a.forward,a.right,
-    mask,a.weapon,a.viewTick,a.pulses,a.seenEvent];
+    mask,a.weapon,a.viewTick,a.pulses,a.seenEvent,a.life];
 }
 function unpackCommand(row,code) {
   if (!Array.isArray(row)) return row;
-  const [at,token,round,seq,yaw,pitch,forward,right,mask,weapon,viewTick,pulses,seenEvent]=row;
+  const [at,token,round,seq,yaw,pitch,forward,right,mask,weapon,viewTick,pulses,seenEvent,life]=row;
   const input={type:'input',round,seq,yaw,pitch,forward,right,sprint:!!(mask&1),fire:!!(mask&2),
     reload:!!(mask&4),jump:!!(mask&8),duck:!!(mask&16),aim:!!(mask&32),third:!!(mask&64)};
   if (weapon!=null) input.weapon=weapon;
   if (viewTick!=null) input.viewTick=viewTick;
   if (pulses!=null) input.pulses=pulses;
   if (seenEvent!=null) input.seenEvent=seenEvent;
+  if (life!=null) input.life=life;
   return {code,token,actions:[input],at};
 }
 module.exports={pack,unpack,packCommand,unpackCommand};

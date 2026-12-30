@@ -8,6 +8,53 @@ import numpy as np
 from walk import materials
 
 
+def camera_grid(model_dir):
+    """Bake scenery that can sit between a third-person camera and the player.
+
+    The walker's solids intentionally omit many awnings, trunks, and facade
+    details. Intersect the display mesh with sixteen horizontal planes and
+    store a two-unit column's occupied heights as one bit mask. This is
+    strictly for the camera. The same data fits in both client and Worker.
+    """
+    with np.load(model_dir / 'display.npz') as model:
+        points = model['vertices'] * 665 + np.array([759, 0, 512], 'f')
+        tri = points[model['faces']]
+    low, high = tri[:, :, 1].min(1), tri[:, :, 1].max(1)
+    area = np.linalg.norm(np.cross(tri[:, 1] - tri[:, 0], tri[:, 2] - tri[:, 0]), axis=1)
+    keep = (low < 36) & (high >= 4) & (area > .25)
+    tri, low, high = tri[keep], low[keep], high[keep]
+    # The campus plus room for the longest camera arm outside the fence.
+    x0, z0, width, height, step = 108, 84, 648, 450, 2
+    mask = np.zeros(width * height, dtype=np.uint16)
+    for layer in range(16):
+        y = 4 + layer * step
+        section = tri[(low <= y) & (high > y)]
+        above = section[:, :, 1] > y
+        # The lone vertex on one side of the cut joins two on the other.
+        lone = (above == (above.sum(1) == 1)[:, None]).argmax(1)
+        row = np.arange(len(section))
+        a = section[row, lone]
+
+        def crossing(b):
+            t = ((y - a[:, 1]) / (b[:, 1] - a[:, 1]))[:, None]
+            return (a + (b - a) * t)[:, [0, 2]]
+
+        start = crossing(section[row, (lone + 1) % 3])
+        delta = crossing(section[row, (lone + 2) % 3]) - start
+        count = 1 + np.ceil(np.linalg.norm(delta, axis=1) / (step * .5)).astype('i')
+        owner = np.repeat(row, count)
+        local = np.arange(len(owner)) - (count.cumsum() - count)[owner]
+        t = local / np.maximum(1, count[owner] - 1)
+        x, z = (start[owner] + delta[owner] * t[:, None]).T
+        u = np.floor((x - x0) / step).astype('i')
+        v = np.floor((z - z0) / step).astype('i')
+        inside = (u >= 0) & (u < width) & (v >= 0) & (v < height)
+        mask[v[inside] * width + u[inside]] |= 1 << layer
+    cells = np.flatnonzero(mask)
+    encoded = (np.diff(cells, prepend=0) << 16) + mask[cells]
+    return dict(x0=x0, z0=z0, width=width, height=height, step=step, data=encoded.tolist())
+
+
 def _court_colors(colors, groups):
     # Make the linework and the orange robot readable on the bright spawn court.
     # Use the original paint colours from campus/grounds/court.py as selectors.

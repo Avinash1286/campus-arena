@@ -1,6 +1,7 @@
 """Build the standalone duel and launcher from the shared campus model."""
 import json
 import shutil
+import subprocess
 from pathlib import Path
 
 from campus.paths import MODEL, ROOT, WALK, TEXTURES
@@ -42,10 +43,12 @@ def main():
     from arena import court
     data['slabs'] = court.slabs()
     data['aerial'] = court.aerial()
+    data['cameraGrid'] = mesh.camera_grid(MODEL)
     data['doors'] = []
     data['places'] = [dict(name=p['name'], anchor=p['anchor']) for p in world['places']
                       if p['name'] == 'Basketball court']
     (OUT / 'world.json').write_text(json.dumps(data, separators=(',', ':')), encoding='utf-8')
+    subprocess.run(['node', ROOT / 'tools/bake-spawns.js', OUT / 'world.json'], check=True, cwd=ROOT)
     mesh.export(MODEL, OUT / 'campus.bin')
     daylight.bake(OUT / 'daylight.bin')
     overview.render(MODEL, OUT / 'overview.webp')

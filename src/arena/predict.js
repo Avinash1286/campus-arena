@@ -148,7 +148,7 @@ const ArenaPrediction = (() => {
       return fresh;
     }
     function step(controls) {
-      const cmd={...controls,type:'input',round,seq:++seq,viewTick:Math.max(0,Math.round(clock??serverTick))};
+      const cmd={...controls,type:'input',round,life:current.deaths,seq:++seq,viewTick:Math.max(0,Math.round(clock??serverTick))};
       last=current;
       // Transmit actual trigger edges with their aim. Repeating a held state
       // through a slow network must never turn a single tap into a burst.
@@ -186,7 +186,9 @@ const ArenaPrediction = (() => {
     }
     function sample(now,dt,alpha,yaw,pitch) {
       const newest=track.at(-1), gap=Math.max(0,now-newest.now);
-      const buffer=practice ? 0 : clamp(period*.9+jitter*.8,30,145);
+      // One local tick lets 90/120/144 Hz displays interpolate bots
+      // between 60 Hz steps. Player controls are still predicted immediately.
+      const buffer=practice ? ms : clamp(period*.9+jitter*.8,30,145);
       const target=newest.tick+(gap-buffer)/ms;
       // Run in fractional ticks. Once the buffer runs dry, allow 100 ms
       // at full speed and then ease toward a finite prediction horizon.

@@ -89,7 +89,9 @@ test('a slow peer can stall and recover while rivals keep moving and firing thro
   assert.ok(Math.max(...positions)-Math.min(...positions)>4);
 });
 
-test('a moving rival stays hittable from a delayed rendered pose with finite flight time',async()=>{
+test('a moving rival stays hittable from a delayed rendered pose with finite flight time',async t=>{
+  // Keep the eastbound run clear of walls and pickups throughout the burst.
+  t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(23));
   const start=40;
   for(const [delay,spread] of [[146,38],[200,34]]) {
     const shooter=client(delay,spread,(n,display)=>{

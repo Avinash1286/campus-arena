@@ -17,20 +17,25 @@ const notFound=()=>fail('Room not found. Check the code or ask for a new invite.
 const codePattern=/^[A-Z2-9]{8}$/;
 const isToken=s=>typeof s==='string' && /^[0-9a-f-]{36}$/.test(s);
 const rowKey=code=>'v2/'+code;
+// Streams survive deployment. Keep the original pad indices, objectives
+// and pickups for rooms created before campus-wide placements. A new
+// room gets the full plan, even if the same Worker also hosts old rooms.
+const legacyWorld={...world,spawnPlan:null,cameraGrid:null};
 
 function save(room,base) {
   const {capacity,mode,seats,round,phase,deadline,activity,lastTick,at,match}=room;
-  return JSON.stringify(checkpoint.pack({base,capacity,mode,round,phase,deadline,activity,lastTick,at,
+  return JSON.stringify(checkpoint.pack({base,capacity,mode,round,phase,deadline,activity,lastTick,at,campus:room.world===world,
     seats:seats.map(s=>s && {...s,send:!!s.send}),match:match?.checkpoint() ?? null},room.codec))+'\n';
 }
 function load(code,raw) {
   const stored=JSON.parse(raw),state=checkpoint.unpack(stored);
-  const room=Object.assign(new Room(code,world,state.at),state);
+  const map=state.campus || Number.isInteger(state.match?.area) ? world : legacyWorld;
+  const room=Object.assign(new Room(code,map,state.at),state);
   // An already connected socket may still run the previous Worker bundle.
   // The room keeps its original journal format through every checkpoint.
   room.codec=stored.codec || 1;
   room.polling=true;
-  if (room.match) room.match=duel.createDuel(world,room.match);
+  if (room.match) room.match=duel.createDuel(map,room.match);
   for (const s of room.seats) if (s) s.send=s.send ? connected : null;
   return room;
 }
@@ -49,7 +54,9 @@ function advance(room,now) {
     return false;
   }
   for (let n=previous+1;n<tick;n++) room.advance(n*1000/TICK_RATE);
-  return tick>previous;
+  // A 3 s deadline can fall inside a tick. A poll a millisecond before
+  // launch must not leave the room in countdown with zero time remaining.
+  return tick>previous || (room.phase==='countdown' && now>=room.deadline);
 }
 function validate(body) {
   const records=body?.messages;

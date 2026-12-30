@@ -1,34 +1,13 @@
 'use strict';
 
-// Sample the static walking obstacles once on load. Eye-level visibility
-// alone misses low walls and gaps too narrow for a player. The movement
-// integrator remains authoritative, including contact with other players.
-function practiceRoute(map,{cx,cz},clamp) {
-  const step=4,pad=map.radius+.45;
-  const bounds=map.outline || [];
-  const x0=Math.min(cx-120,...bounds.map(p=>p[0]))-12;
-  const z0=Math.min(cz-120,...bounds.map(p=>p[1]))-12;
-  const width=Math.ceil((Math.max(cx+220,...bounds.map(p=>p[0]))+12-x0)/step);
-  const height=Math.ceil((Math.max(cz+120,...bounds.map(p=>p[1]))+12-z0)/step);
-  const wall=new Uint8Array(width*height);
-  for(const [x,z,w,d,c=1,s=0] of [...map.boxes,...map.discs]) {
-    const a=Math.abs(w*c)+Math.abs((d??w)*s)+pad;
-    const b=Math.abs(w*s)+Math.abs((d??w)*c)+pad;
-    for(let u=Math.max(0,Math.ceil((x-x0-a)/step));u<width && u<=(x-x0+a)/step;u++) {
-      for(let v=Math.max(0,Math.ceil((z-z0-b)/step));v<height && v<=(z-z0+b)/step;v++) {
-        const dx=x0+u*step-x,dz=z0+v*step-z;
-        const du=Math.max(0,Math.abs(dx*c+dz*s)-w);
-        const dv=Math.max(0,Math.abs(dz*c-dx*s)-d);
-        if(d===undefined ? dx*dx+dz*dz<(w+pad)**2 : du*du+dv*dv<pad*pad) wall[u+v*width]=1;
-      }
-    }
-  }
-  // A closed border keeps the four neighbour lookups inside the grid.
-  wall.fill(1,0,width);wall.fill(1,-width);
-  for(let k=0;k<wall.length;k+=width) wall[k]=wall[k+width-1]=1;
-  const cell=p=>clamp(Math.round((p.x-x0)/step),1,width-2)+
-    width*clamp(Math.round((p.z-z0)/step),1,height-2);
+// The same connected floor cells validate spawns and guide bots. A sight
+// line can pass over a low wall that still blocks a runner.
+function practiceRoute(map,layout) {
+  const nav=typeof ArenaNavigation!=='undefined'?ArenaNavigation:require('./navigation.js');
+  const grid=layout.spawns.nav || nav.grid(map,layout.cx,layout.cz);
+  const {wall,width,x0,z0,step}=grid;
   const row=k=>Math.floor(k/width);
+  const point=k=>({x:x0+k%width*step,z:z0+row(k)*step});
   function clear(from,to) {
     const dx=to%width-from%width,dz=row(to)-row(from);
     const n=Math.max(Math.abs(dx),Math.abs(dz));
@@ -42,36 +21,70 @@ function practiceRoute(map,{cx,cz},clamp) {
     }
     return true;
   }
-  // Reuse bounded scratch space. Only one bot plans on any given tick.
-  const queue=new Int32Array(8192),parent=new Int32Array(wall.length);
-  const steps=[1,width,-1,-width];
-  return (start,end)=>{
-    const from=cell(start),to=cell(end);
-    if(clear(from,to)) return end;
-    let best=from,gap=Infinity,n=1;
-    queue[0]=parent[from]=from;
-    for(let j=0;j<n && n<=queue.length-4;j++) {
-      const k=queue[j],d=(to%width-k%width)**2+(row(to)-row(k))**2;
-      if(d<gap) {best=k;gap=d;}
-      if(!d)break;
-      for(const delta of steps) {
-        const next=k+delta;
-        if(!wall[next] && !parent[next]) {
-          parent[next]=k;queue[n++]=next;
-        }
+  // Cache a reverse field per recent destination. Several bots can pursue
+  // one objective from different streets without repeating a map search.
+  const queue=new Int32Array(wall.length),fields=[];
+  let cursor=0;
+  function distances(to,from) {
+    let field;
+    for(const saved of fields)if(saved.to===to) {field=saved;break;}
+    if(field) {
+      if(field.full || field.d[from]!==65535)return field.d;
+    } else {
+      if(fields.length<8)fields.push({d:new Uint16Array(wall.length)});
+      field=fields[cursor++%8];
+      field.to=to;
+      // Most fights need only nearby streets. Leave room for a corner or
+      // two, then expand to the whole campus for a long detour or pursuit.
+      const span=Math.abs(from%width-to%width)+Math.abs(row(from)-row(to));
+      if(span<105) {
+        field.full=false;
+        nav.distances(grid,point(to),Math.max(48,span*1.25+10),field.d,queue);
+        if(field.d[from]!==65535)return field.d;
       }
     }
-    // Skip intermediate corners that have a straight, walkable approach.
-    while(best!==from && !clear(from,best)) best=parent[best];
-    for(let j=0;j<n;j++)parent[queue[j]]=0;
-    return best===to || best===from ? end : {x:x0+best%width*step,z:z0+row(best)*step};
+    field.full=true;
+    return nav.distances(grid,point(to),Infinity,field.d,queue);
+  }
+  const steps=[1,-1,width,-width],path=new Int32Array(64);
+  function route(start,end) {
+    const from=nav.cell(grid,start),to=nav.cell(grid,end);
+    if(from<0 || to<0 || clear(from,to))return end;
+    const d=distances(to,from);
+    if(d[from]===65535)return end;
+    // Walk downhill then look back along the route for the longest clear
+    // stretch. A shorter bend in the grid may be hidden behind a corner
+    // while a point farther down the same street is directly reachable.
+    let k=from,n=0;
+    while(n<path.length && k!==to) {
+      for(let j=0;j<4;j++) {
+        const next=k+steps[j];
+        if(d[next]<d[k]) {k=next;break;}
+      }
+      path[n++]=k;
+    }
+    while(n>1 && !clear(from,path[n-1]))n--;
+    const best=path[n-1];
+    return best===to ? end : point(best);
+  }
+  // Rank unseen rivals by their walking distance. All comparisons from
+  // this position share one field, even across opposite sides of a wall.
+  route.range=(start,end)=>{
+    const from=nav.cell(grid,start),to=nav.cell(grid,end);
+    if(from<0 || to<0)return Infinity;
+    return distances(from,to)[to]*step;
   };
+  return route;
 }
 if (typeof module!=='undefined')module.exports={practiceRoute};
 
 // Offline practice uses the exact same match rules. Bots only turn, move and
 // operate the weapon controls. They never supply hits or modify player state.
-function practiceChannel() {
+function practiceChannel(loadWorld=async()=>{
+  const response=await fetch(ArenaGame.WORLD_FILE,{cache:'no-cache'});
+  if(!response.ok)throw Error('Missing game world');
+  return response.json();
+}) {
   const {mix,wrap,clamp,trace}=ArenaMotion;
   const session=Math.random().toString(36).slice(2,10);
   const soloWeapons=[0,1,0,2,4,5,3,2],teamWeapons=[0,1,0,0,2,2,5,5];
@@ -87,8 +100,8 @@ function practiceChannel() {
     const axis=[(b.x-a.x)/d,(b.y-a.y)/d,(b.z-a.z)/d];
     return trace(walker,map,a,axis,d)>=d-.05;
   };
-  // In large Pro flag games the defenders can stop an entire wave in
-  // the open court. Push together, then fall back when a flag is taken.
+  // In large Pro flag games the defenders can stop an entire wave on
+  // open ground. Push together, then fall back when a flag is taken.
   const pushFlags=()=>mode==='flags' && strength===2 && count>=6;
   function destination(p,i,tick) {
     const {markers}=game,slot=i>>1;
@@ -100,7 +113,10 @@ function practiceChannel() {
       if(rival.carrier===i) return home.home || count>=4 ? bases[p.team] : home;
       if(!home.home && (slot<2 || rival.carrier>=0)) return home;
       if(rival.carrier>=0) return slot===1 ? home : rival;
-      if(slot===1 && count>=6 && !pushFlags()) return {...home,z:home.z+(p.team?14:-14)};
+      if(slot===1 && count>=6 && !pushFlags()) {
+        const dx=rival.x-home.x,dz=rival.z-home.z,scale=14/Math.max(1,Math.hypot(dx,dz));
+        return {x:home.x+dx*scale,z:home.z+dz*scale};
+      }
       return rival;
     }
     if(mode==='posts' || mode==='shift') {
@@ -120,9 +136,10 @@ function practiceChannel() {
     return null;
   }
   function plan(agent,p,i,tick) {
-    const original=agent.enemy;
+    const original=agent.enemy,hidden=[];
     let best=-Infinity;
     agent.enemy=-1;
+    agent.goal=destination(p,i,tick);
     for(let j=0;j<players.length;j++) {
       const t=players[j];
       if(j===i || t.respawn || t.protection || t.away || (p.team>=0 && p.team===t.team)) continue;
@@ -130,8 +147,17 @@ function practiceChannel() {
       const attention=j===0 && tick<300 && count>=4 && strength<2 ? 82:0;
       const carrier=game.markers.flags[p.team]?.carrier===j;
       const priority=carrier ? (pushFlags()?8:75) : 0;
-      const score=(sight?700:0)-range+(j===original?19:0)+priority-attention;
+      const bias=(j===original?19:0)+priority-attention;
+      if(!sight && !agent.goal && count>2)hidden.push({j,bias});
+      const score=(sight?700:0)-range+bias;
       if(score>best) {best=score;agent.enemy=j;agent.sight=sight;}
+    }
+    if(hidden.length>1 && !agent.sight) {
+      best=-Infinity;
+      for(const {j,bias} of hidden) {
+        const score=bias-route.range(p,players[j]);
+        if(score>best) {best=score;agent.enemy=j;}
+      }
     }
     const enemy=players[agent.enemy],seen=enemy && agent.sight;
     // Acquisition delays apply again after a shield, corner or target switch.
@@ -140,10 +166,15 @@ function practiceChannel() {
       agent.trackAt=tick;
     }
     agent.seen=!!seen;
-    agent.goal=destination(p,i,tick);
-    // Move across the court and reload between fights. Never hunt down a
+    // Investigate the last contact for a moment after a corner. A hidden
+    // opponent changing direction should not turn the bot in lockstep.
+    if(seen || original!==agent.enemy || tick>=agent.searchAt) {
+      agent.trail=enemy;
+      agent.searchAt=tick+70-strength*14;
+    }
+    // Patrol this round's opening area between fights. Never hunt down a
     // player during their spawn shield.
-    const target=agent.goal || enemy || patrol[(i+Math.floor(tick/105))%patrol.length];
+    const target=agent.goal || (enemy && agent.trail) || patrol[(i+Math.floor(tick/105))%patrol.length];
     agent.path=route(p,target);
     agent.detour=agent.path!==target;
   }
@@ -157,7 +188,7 @@ function practiceChannel() {
     const target=running && agent.goal!==bases[p.team] ? bases[p.team] : agent.path;
     const enemy=running ? null : players[agent.enemy];
     if(!target)return null;
-    const seen=agent.seen && enemy && !enemy.respawn && !enemy.protection;
+    const seen=agent.seen && enemy && !enemy.respawn && !enemy.protection && !enemy.away;
     // Re-sample the opponent instead of matching every direction change.
     // Player poses are immutable across simulation ticks.
     if(seen && tick>=agent.trackAt) {
@@ -175,17 +206,27 @@ function practiceChannel() {
     const shooting=seen && tick>=agent.react && tick>=218-strength*66+i*4 &&
       (tick-agent.react)%108<19+strength*14 && Math.abs(wrap(yaw-angle))<.12 && (p.cooldown>1 || visible(p,enemy));
     const distance=Math.hypot(target.x-p.x,target.z-p.z);
-    const thrust=clamp((distance-1)/6,0,1);
+    const thrust=clamp((distance-1)/(agent.detour?4:6),0,1);
     const duel=seen && !agent.goal && !agent.detour && gap<100;
     return {yaw,pitch,fire:!!shooting,
       forward:duel ? gap<32 ? -.62 : .25 : Math.cos(walkAngle-yaw)*thrust,
       right:duel ? Math.sin(time*1.9+i*1.4)*.9 : Math.sin(walkAngle-yaw)*thrust,
-      aim:seen && gap>140 && !agent.goal,sprint:!seen && distance>16,
+      aim:seen && gap>140 && !agent.goal,sprint:!seen && distance>(agent.detour?8:16),
       reload:!seen && p.ammo<ArenaGame.WEAPONS[p.weapon].mag*.4,
       weapon:(p.team<0?soloWeapons:teamWeapons)[i]};
   }
   function configure() {
     peers=names.slice(0,count).map((name,id)=>({name,connected:true,loaded:id!==0 || loaded,ready:id!==0}));
+  }
+  async function prepareWorld() {
+    // Share the renderer's world object so its cached layout and baked
+    // spawn index survive rematches and switching in or out of Practice.
+    const data=await loadWorld();
+    if(stopped)return;
+    const layout=ArenaGame.layout(data);
+    walker=layout.walker;
+    route=practiceRoute(data,layout);
+    map=data;
   }
   function publish() {
     if (stopped) return;
@@ -210,7 +251,13 @@ function practiceChannel() {
       last+=dt;
       players=game.peek();
       const {tick}=game.status();
-      if(queued.length)input=queued.shift();
+      if(players[0].respawn) {
+        // Acknowledge commands from the previous life without carrying a
+        // held direction, camera angle or trigger onto the next spawn.
+        if(queued.length)ack=queued[queued.length-1].seq;
+        queued.length=0;
+        input=null;
+      } else if(queued.length)input=queued.shift();
       const commands=players.map((p,i)=>i ? strategy(i,tick) : input);
       game.step(commands);
       if (input) {ack=input.seq;input={...input,jump:false,reload:false,fire:false};}
@@ -225,19 +272,16 @@ function practiceChannel() {
       mode=ArenaRules.find(enter.mode).key;
       names[0]=enter.name || 'Lime';
       configure();
-      worldReady=fetch('world.json').then(r=>r.json()).then(data=>{
-        map=data;
-        const layout=ArenaGame.layout(map);
-        walker=layout.walker;route=practiceRoute(map,layout,clamp);
-        patrol=layout.pads.slice(0,4).map(([x,z])=>({x,z}));
-      }).catch(()=>channel.lost());
+      worldReady=prepareWorld().catch(()=>{if(!stopped)channel.lost();});
       channel.receive({type:'welcome',id:0,code:'',practice:true});
       publish();
     },
     async send(data) {
+      if(stopped)return;
       if (data.type==='loaded') {
         await worldReady;
-        loaded=peers[0].loaded=!!map;publish();
+        if(stopped || !map)return;
+        loaded=peers[0].loaded=true;publish();
       }
       if (data.type==='setup' && !game) {
         count=clamp(+data.count,2,8);strength=clamp(+data.strength,0,2);
@@ -248,6 +292,7 @@ function practiceChannel() {
         phase='countdown';
         agents=peers.map(()=>({enemy:-1}));
         game=ArenaGame.createDuel(map,null,peers.map((p,i)=>i),mode,[data.weapon],ArenaGame.seedFor(session,round));
+        patrol=game.peek().map(({x,z})=>({x,z}));
         bases=game.markers.flags.map(f=>({...f}));
         last=performance.now();deadline=last+3000;
         publish();

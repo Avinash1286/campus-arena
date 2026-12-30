@@ -9,6 +9,18 @@ function createArenaSound() {
   const nextReport=new Float64Array(9);
   const SPEED_OF_SOUND=343/ArenaMotion.METERS_PER_UNIT;
   const MASTER=.68,SPATIAL_LIMIT=36,VOICE_LIMIT=48;
+  // Seconds from the cue start to just before each recorded transient.
+  // Pull the automatic tails down before the following shot so the player
+  // can distinguish the rhythm as well as a confirmed hit during a burst.
+  const reports=[
+    {lead:.005,level:.75,hold:.047,tail:.76,send:.64}, // Kestrel
+    {lead:.007,level:.66,hold:.028,tail:.57,send:.43}, // Swift
+    {lead:0,level:.82,hold:.075,tail:.92,send:.88},    // Breaker
+    {lead:.01,level:.77,hold:.071,tail:.91,send:.87},  // Lynx
+    {lead:.009,level:.91,hold:.03,tail:.8,send:.5},    // Finch
+    {lead:.009,level:.73,hold:.046,tail:.49,send:.58} // Bison
+  ];
+  const leadIn={vest:.029,stone:.011,impact:.007};
   let volume=100;
   try {
     muted=localStorage.getItem('arena-quiet')==='1';
@@ -194,7 +206,7 @@ function createArenaSound() {
     stop(victim);
     return true;
   }
-  function play(name,level=1,rate=1,at=null,reflection=0,delay=0) {
+  function play(name,level=1,rate=1,at=null,reflection=0,delay=0,report=null) {
     if (!bank || paused() || !cues[name] || muted || document.hidden || (at && !listener)) return;
     const now=context.currentTime;
     let x,z,dist,blocked;
@@ -208,9 +220,11 @@ function createArenaSound() {
     }
     if (!reserve(!!at,level,now)) return;
     const [start,length]=cues[name],src=context.createBufferSource();
+    const skip=report?.lead ?? leadIn[name] ?? 0;
     src.buffer=bank;src.playbackRate.value=rate;
     const gain=context.createGain(),nodes=[src,gain];
     gain.gain.value=level;
+    if(report)gain.gain.setTargetAtTime(level*report.tail,now+delay+report.hold/rate,.017);
     const node=at?spatialize(src,nodes,x,z,dist,blocked):src;
     node.connect(gain).connect(master);
     if (reflection>0 && echo) {
@@ -219,11 +233,11 @@ function createArenaSound() {
       gain.connect(send).connect(echo);
       nodes.push(send);
     }
-    const duration=length/rate;
+    const duration=(length-skip)/rate;
     const voice={src,nodes,name,level,positional:!!at,end:now+delay+duration,duration};
     voices.add(voice);
     src.onended=()=>release(voice);
-    src.start(now+delay,start,length);
+    src.start(now+delay,start+skip,length-skip);
     return src;
   }
   function cancelMagazine() {
@@ -263,7 +277,7 @@ function createArenaSound() {
     setWorld(map,w){clear(!map);world=map;walker=w;listener=null;startAir();},
     listen,
     shot(slot,pos,source=pos ? -1 : 8) {
-      const levels=[.61,.53,.69,.68,.52,.61],gun=ArenaGame.WEAPONS[slot];
+      const report=reports[slot],gun=ArenaGame.WEAPONS[slot];
       // A single render frame or late network reply can contain several
       // shots from one player. Preserve the rhythm without delaying others.
       let delay=0;
@@ -273,8 +287,12 @@ function createArenaSound() {
         if (delay>.19) return;
         nextReport[source]=now+delay+Math.min(.072,gun.interval/60*.82);
       }
-      play(gun.key,levels[slot],.972+Math.random()*.055,pos,.8,delay);
-      if(slot===3)play('bolt',.243,1.64,pos,.135,.078+delay);
+      const src=play(gun.key,report.level,.972+Math.random()*.055,pos,report.send,delay,report);
+      // Match the audible clacks to the animated pump and bolt. Skip
+      // mechanisms if the associated report was dropped from the mix.
+      if(!src)return;
+      if(slot===2)play('rack',.31,.99,pos,.13,.145+delay);
+      if(slot===3)play('bolt',.27,1.7,pos,.135,.068+delay);
     },
     step(pos,grass,sprint,index) {
       play((grass?'grass':'step')+index%4,sprint?.24:.16,.91+Math.random()*.18,pos,.26);

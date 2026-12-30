@@ -4,7 +4,7 @@ const {mark}=require('../src/arena/movement.js');
 const wire=require('../src/arena/wire.js');
 const alphabet = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 const GRACE = 20_000;
-const VERSION = 2;
+const {VERSION}=wire;
 const MAX_PULSES=10, PULSE_WINDOW=42, INPUT_TIMEOUT=320;
 const MARK_COOLDOWN=Math.round(.9*TICK_RATE);
 
@@ -36,6 +36,10 @@ function inputOf(data) {
     sprint:data.sprint===true,fire:data.fire===true,reload:data.reload===true,
     jump:data.jump===true,duck:data.duck===true,aim:data.aim===true,third:data.third===true};
   if (Number.isInteger(data.weapon) && WEAPONS[data.weapon]) input.weapon=data.weapon;
+  if (data.life!==undefined) {
+    if(!Number.isSafeInteger(data.life) || data.life<0)return null;
+    input.life=data.life;
+  }
   if (Number.isSafeInteger(data.viewTick)) input.viewTick=Math.max(0,data.viewTick);
   if (Number.isSafeInteger(data.seenEvent) && data.seenEvent>0) input.seenEvent=data.seenEvent;
   if (Array.isArray(data.pulses)) {
@@ -57,12 +61,19 @@ function inputOf(data) {
 
 function tickInput(seat,player,now,tick) {
   const input=seat?.input;
+  // Never turn a freshly spawned player toward a previous death, or keep
+  // running and firing because of a cached command during the countdown.
+  if(seat && player && (player.respawn || player.away)) {
+    seat.actions.length=0;
+    if(input && input.seq>seat.ack) {seat.ack=input.seq;seat.ackTick=tick;}
+    seat.input=null;
+    return null;
+  }
   if (!seat?.send || !seat.loaded || !input || now-seat.lastInput>INPUT_TIMEOUT) return null;
   const first=input.seq>seat.ack;
   const cmd={...input,jump:first && input.jump,reload:first && input.reload};
   let ack=input.seq;
   const actions=seat.actions;
-  if (player.respawn || player.away) actions.length=0;
   while (actions.length && tick>actions[0].deadline) actions.shift();
   const action=actions[0];
   if (action) {
@@ -208,13 +219,14 @@ class Room {
       if (this.phase!=='play' || data.round!==this.round) return;
       const next=inputOf(data);
       if (!next || next.seq<=(seat.input?.seq || seat.ack)) return;
+      const player=this.match.peek()[id];
+      if(next.life!==undefined && next.life!==player?.deaths)return;
       // Never bring a deferred trigger back to life after controls timed out.
       const expired=now-seat.lastInput>INPUT_TIMEOUT;
       if (expired) seat.actions.length=0;
       if (next.pulses) {
         // Each edge is idempotent and remains attached to newer packets
         // until acknowledged. Late arrivals cannot fire a second round.
-        const player=this.match.peek()[id];
         // A full history can span PULSE_WINDOW intervals starting next tick.
         const deadline=this.match.status().tick+1+PULSE_WINDOW;
         next.jump=next.reload=next.fire=false;

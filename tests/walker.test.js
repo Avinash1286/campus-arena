@@ -4,6 +4,28 @@ const {makeWalker} = require('../src/walk/core.js');
 const world = JSON.parse(fs.readFileSync(path.join(__dirname, '../build/walk/world.json'), 'utf8'));
 const walker = makeWalker(world);
 
+// Spawn checks call the indexed threshold predicate thousands of times.
+// Keep it equivalent to signed clearance at cell seams and at walls,
+// including the large-margin case outside the index's search radius.
+{
+  let seed=91343;
+  const next=()=>((seed=(Math.imul(seed,1664525)+1013904223)>>>0)/4294967296);
+  for(let i=0;i<4000;i++) {
+    const p=[i%3 ? 150+next()*1200 : Math.floor(next()*42)*32,130+next()*810];
+    const clearance=walker.clear(p);
+    for(const margin of [-3,0,.23,1.5,6,24])
+      assert.strictEqual(walker.clearAtLeast(p,margin),clearance>=margin,'clearance at '+p);
+  }
+  const fixture=makeWalker({radius:2.5,boxes:[[0,0,2,1,1,0]],discs:[[8,0,1]],floors:[],
+    lawns:[{path:[[0,3],[8,3],[8,5],[2,5],[2,7],[0,7]],top:3}],
+    sunk:[{path:[[-9,1],[-5,1],[-5,4],[-9,4]],top:-1}]});
+  assert.ok(fixture.clearAtLeast([0,-5],1.5));
+  assert.ok(!fixture.clearAtLeast([0,-4.999],1.5));
+  assert.ok(fixture.clearAtLeast([13,0],1.5));
+  assert.ok(!fixture.clearAtLeast([12.999,0],1.5));
+  assert.deepStrictEqual([[1,6],[3,6],[-8,2],[-10,3]].map(fixture.floor),[3,.7,-1,.7]);
+}
+
 for (const p of world.places) assert(walker.clear(p.at) > 0, p.name + ' starts inside something');
 
 // Use the driving aisle to reach the steps, Makerspace and the D Block side.

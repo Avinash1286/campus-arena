@@ -6,7 +6,7 @@ const world=require('../dist/arena/world.json');
 const {layout}=require('../server/duel');
 const {trace,clamp}=require('../src/arena/movement');
 const {practiceRoute}=require('../src/arena/practice');
-const map=layout(world),route=practiceRoute(world,map,clamp);
+const map=layout(world),route=practiceRoute(world,map);
 function shot(me,target) {
   const x=target.x-me.x,z=target.z-me.z,y=target.y-me.y;
   const d=Math.hypot(x,z,y);

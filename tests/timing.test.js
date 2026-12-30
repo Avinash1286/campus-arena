@@ -31,7 +31,7 @@ async function session(game=ArenaGame.createDuel(world)) {
     fetch:async()=>({ok:true,json:async()=>world}),matchMedia:()=>({matches:false}),
     performance:{now:()=>now},addEventListener:(name,fn)=>{keys[name]=fn;},
     requestAnimationFrame:fn=>{frame=fn;},cancelAnimationFrame:noop,
-    createArenaMarkers:()=>({draw:noop,radar:noop}),createMapView:()=>({ready:Promise.resolve(),draw:noop}),
+    createArenaMarkers:()=>({draw:noop,radar:noop}),createMapView:()=>({ready:Promise.resolve(),draw:(me,players,fx)=>{elements.lastFrame={me,players,fx};}}),
     createDebris:()=>({brass:noop,impact:noop,update:noop})
   });
   const sound={listen:noop,setWorld:noop,step:noop,play:name=>sounds.push(name),
@@ -47,7 +47,8 @@ async function session(game=ArenaGame.createDuel(world)) {
   const draw=ms=>frame(now+=ms);
   const press=code=>keys.keydown({code,preventDefault:noop});
   receive(0);draw(0);sounds.length=0;
-  return {draw,press,receive,sounds,inputs};
+  const release=code=>keys.keyup({code});
+  return {draw,press,release,receive,sounds,inputs,elements};
 }
 
 test('one jump has one takeoff sound across a five-tick frame',async()=>{
@@ -165,4 +166,86 @@ test('ammo case pickup cancels a pending reload and does not repeat its chime',a
   Object.assign(game.peek()[0],{x:site.x,y:site.y+world.eye,z:site.z,ammo:2,reload:42});
   game.step();f.receive(17);f.receive(0);
   assert.deepEqual(f.sounds,['cancel','pickup']);
+});
+
+test('each firearm sends the same burst and aim at 30, 60 and 144 frames per second',async()=>{
+  const peaks=[];
+  for(let weapon=0;weapon<ArenaGame.WEAPONS.length;weapon++) {
+    const traces=[];
+    for(const hz of [30,60,144]) {
+      const game=ArenaGame.createDuel(world);
+      Object.assign(game.peek()[0],ArenaGame.freshArms(weapon));
+      const f=await session(game);
+      f.press('KeyF');
+      for(let i=0;i<hz;i++)f.draw(1000/hz);
+      assert.ok(f.inputs.length>=59);
+      const trace=f.inputs.slice(0,59).map(p=>[p.fire,p.pitch]);
+      assert.ok(trace[0][0] && trace[0][1]===0,'first round must hit the unperturbed sight line');
+      assert.ok(trace[1][1]>.004 && trace[2][1]<trace[1][1]);
+      if(!traces.length)peaks.push(trace[1][1]);
+      else assert.deepEqual(trace,traces[0],ArenaGame.WEAPONS[weapon].name+' at '+hz+' Hz');
+      traces.push(trace);
+    }
+  }
+  assert.ok(peaks[2]>peaks[0] && peaks[0]>peaks[1],'different weapons carry different impulses');
+});
+
+test('only confirmed hits show damage, with one total for a burst and no replay on retries',async()=>{
+  const game=ArenaGame.createDuel(world);
+  const f=await session(game);
+  f.press('KeyF');f.draw(17);
+  assert.equal(f.elements.damage.style.opacity,0);
+  let sent=0;
+  for(let i=0;i<27;i++){
+    game.step([f.inputs[sent++]]);
+    f.receive(0,'play',sent);
+    f.receive(0,'play',sent);
+    f.draw(17);
+    const taken=100-game.peek()[1].hp;
+    if(taken>0)assert.equal(f.elements.damage.textContent,String(taken));
+  }
+  assert.equal(f.elements.damage.textContent,'100');
+  assert.ok(f.elements.damage.style.opacity>0);
+  for(let i=0;i<6;i++)f.draw(100);
+  assert.equal(f.elements.damage.style.opacity,0);
+});
+
+test('a death does not send stale controls and clears recoil on return',async()=>{
+  const game=ArenaGame.createDuel(world);
+  const f=await session(game);
+  f.press('KeyF');f.draw(17);
+  assert.equal(f.inputs[0].life,0);
+  Object.assign(game.peek()[0],{deaths:1,hp:0,respawn:1});
+  f.receive(17);f.draw(83);
+  assert.equal(f.inputs.length,1);
+  game.step();f.receive(0);f.draw(17);
+  const command=f.inputs.at(-1);
+  assert.equal(command.life,1);
+  assert.equal(command.pitch,0);
+  assert.equal(command.yaw,game.peek()[0].yaw);
+  assert.ok(!command.fire && !command.pulses.length);
+});
+
+test('released countdown taps cannot fire or jump, but held movement starts immediately',async()=>{
+  const f=await session();
+  f.receive(0,'countdown');
+  f.press('KeyW');
+  for(const key of ['Space','KeyF','KeyR']){f.press(key);f.release(key);}
+  f.receive(17,'play');f.draw(17);
+  const cmd=f.inputs[0];
+  assert.ok(!cmd.fire && !cmd.jump && !cmd.reload && !cmd.pulses.length);
+  assert.equal(cmd.forward,1);
+});
+
+test('a short remote muzzle flash gets one visible frame on slow devices',async()=>{
+  const game=ArenaGame.createDuel(world);
+  Object.assign(game.peek()[1],ArenaGame.freshArms(1));
+  const f=await session(game);
+  game.step([null,{fire:true,pitch:.8}]);
+  f.receive(1);f.draw(66);
+  const first=f.elements.lastFrame.fx;
+  assert.equal(first.flashes[1],first.now);
+  f.draw(66);
+  const next=f.elements.lastFrame.fx;
+  assert.equal(next.now-next.flashes[1],66);
 });

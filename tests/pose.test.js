@@ -15,11 +15,11 @@ const distance=(a,b)=>Math.hypot(...sub(a,b));
 const yaw=.73, right=[Math.cos(yaw),0,Math.sin(yaw)];
 
 // Sample the actual animation matrices without constructing meshes or a GL context.
-function rig(params,{total=0,first=false,age}={}) {
+function rig(params,{total=0,first=false,age,roam=false,gait,floor}={}) {
   const p={x:4,y:10-3.25*(params.crouch||0),z:-6,yaw,pitch:0,vx:0,vz:0,grounded:true,
     crouch:0,sprint:false,weapon:0,ads:0,reload:0,equip:0,...params};
   const step={total,weight:Math.min(1,Math.hypot(p.vx,p.vz)/27),sprint:Number(p.sprint)};
-  const fx={id:0,steps:[step],now:1000,elapsed:1000,flashes:[],throws:[age],kick:0,bob:.7,swayX:.06,swayY:-.04};
+  const fx={id:0,roam,floor,steps:[gait||step],now:1000,elapsed:1000,flashes:[],throws:[age],kick:0,bob:.7,swayX:.06,swayY:-.04};
   return first?ArenaPose.first(p,fx,16/9):ArenaPose.character(p,fx,0);
 }
 
@@ -53,6 +53,78 @@ test('feet stay apart and move against travel while planted, without stretching 
       previous=feet;
     }
     for(const delta of plantedTravel) assert.ok(delta<-.3,`planted travel ${delta} with ${JSON.stringify(params)}`);
+  }
+});
+
+test('both feet hold a world position between heel strike and toe-off in combat and Free roam',()=>{
+  // Advance the same distance used by the audio clock, including a slow
+  // joystick walk, backpedalling, a side shuffle and a diagonal sprint.
+  for(const [speed,angle,crouch=0] of [[7,0],[14,0,1],[18,0],[28,0],[28,Math.PI],
+    [28,Math.PI/2],[28,-Math.PI/2],[46,0],[46,Math.PI/4]]) for(const roam of [false,true]) {
+    const [x,,z]=direction(yaw+angle,0);
+    const params={vx:x*speed,vz:z*speed,sprint:speed>28,crouch,yaw};
+    const length=ArenaPose.stride(params);
+    if(!angle && speed>=14 && speed!==18)assert.ok(Math.abs(length-({14:6.7,28:9.6,46:11.7})[speed])<1e-6);
+    const contacts=[0,0],last=[];
+    for(let n=0;n<=96;n++) {
+      const total=n/48,d=length*total;
+      const {body}=rig({...params,x:x*d,z:z*d},{total,roam});
+      for(const [i,boot] of [body[9],body[12]].entries()) {
+        const ankle=position(boot),flat=ankle[1]<.60101;
+        if(flat && last[i]) {
+          const slip=distance(ankle,last[i]);
+          assert.ok(slip<.005,`slipped ${slip} at ${JSON.stringify({speed,angle,roam,i,n})}`);
+          contacts[i]++;
+        }
+        last[i]=flat?ankle:null;
+        const knee=position(body[8+3*i]);
+        assert.ok(knee[1]>.65,'kneepad below the ground');
+        for(const corner of [[0,-.601,-.514],[0,-.601,1.1],[0,-.564,1.18],[.417,-.601,.293],[-.417,-.601,.293]])
+          assert.ok(point(boot,corner)[1]>=-1e-7,'sole penetrated the ground');
+      }
+    }
+    assert.ok(contacts.every(n=>n>=2),'both boots must make sustained contact');
+  }
+});
+
+test('reversals, jump tuck and landing load blend independently of frame rate or draw count',()=>{
+  function sample(dt) {
+    const gait={total:.5,weight:1},p={vx:0,vz:-28,yaw:0,grounded:true};
+    ArenaPose.updateGait(gait,p,dt);
+    assert.equal(gait.air,0);
+    p.vz=28;
+    for(let t=0;t<24;t+=dt)ArenaPose.updateGait(gait,p,dt);
+    assert.ok(gait.dirZ<0 && gait.dirZ>-.5,'instant direction change');
+    p.grounded=false;p.vy=0;
+    for(let t=0;t<168;t+=dt)ArenaPose.updateGait(gait,p,dt);
+    assert.ok(gait.dirZ>.96 && gait.air>.95);
+    p.grounded=true;gait.land=.6;
+    for(let t=0;t<48;t+=dt)ArenaPose.updateGait(gait,p,dt);
+    assert.ok(gait.load>.2 && gait.load<.55 && gait.air>.1 && gait.air<.5);
+    const state=Object.freeze(gait);
+    assert.deepEqual(rig(p,{gait:state}),rig(p,{gait:state}));
+    return gait;
+  }
+  const slow=sample(24),fast=sample(8);
+  for(const k of ['dirZ','air','load'])assert.ok(Math.abs(slow[k]-fast[k])<1e-9);
+});
+
+test('one boot can step onto the campus terrace without dragging the sight off target',()=>{
+  const {makeWalker}=require('../src/walk/core.js');
+  const {floor}=makeWalker(require('../dist/arena/world.json'));
+  const p={x:741,z:796,y:10+floor([741,796]),yaw:0,weapon:3,ads:1};
+  for(const roam of [true,false]) {
+    const flat=rig(p,{roam}),step=rig(p,{floor,roam});
+    assert.deepEqual(step.body.slice(0,7),flat.body.slice(0,7));
+    assert.deepEqual(step.gun,flat.gun);
+    for(const i of [9,12]) {
+      const [x,y,z]=position(step.body[i]);
+      assert.ok(Math.abs(y-.601-floor([x,z]))<1e-6);
+      assert.ok(Math.abs(distance(position(step.body[i-1]),[x,y,z])-2.515)<1e-6);
+    }
+    assert.ok(step.body[12][13]>step.body[9][13]+.5);
+    for(const height of [-8,16])assert.deepEqual(rig(p,{roam,floor:()=>height}),flat);
+    rig({...p,grounded:false},{roam,floor:()=>assert.fail('airborne boot tested the floor')});
   }
 });
 
@@ -176,6 +248,31 @@ test('aiming centers the first-person sight and lines up the right eye with the 
       const tolerance=scope ? .247 : key==='scatter' ? .22 : .15;
       assert.ok(along>(scope ? .5 : .25),`${name} eyepiece too close to face at pitch ${pitch}`);
       assert.ok(offset<tolerance,`${name} eye off sight axis by ${offset} at pitch ${pitch}`);
+    }
+  }
+});
+
+test('both ends of a raised iron sight stay on the shot ray while the receiver recoils',()=>{
+  for(const [weapon,{name}] of ArenaGame.WEAPONS.entries()) {
+    const {optic,barrel,glass}=ArenaGear.designs[weapon];
+    if(glass)continue;
+    const p={...ArenaGame.freshArms(weapon),ads:1};
+    const fx={id:0,steps:[{sprint:.67}],now:1010,elapsed:1010,flashes:[997],
+      bob:.93,swayX:-.107,swayY:.13,land:.41,throws:[210]};
+    for(const aspect of [9/16,1,16/9,21/9]) {
+      let previous=Infinity;
+      for(const kick of [0,.62,1.5,2.1]) {
+        const {gun,tip}=ArenaPose.first(p,{...fx,kick},aspect);
+        assert.ok(tip[2]<previous,name+' lost recoil into the shoulder');
+        previous=tip[2];
+        // Sampling just the rear could miss the muzzle rising above the ray.
+        for(const depth of [0,barrel]) {
+          const [x,y,z]=point(gun[0],[0,optic,depth]);
+          assert.ok(z>1 && Math.hypot(x,y)<1e-7,name+' iron sight drifted off target');
+        }
+      }
+      const hip=kick=>ArenaPose.first({...p,ads:0},{...fx,kick},aspect).tip;
+      assert.ok(hip(1)[1]>hip(0)[1]+.1,name+' lost hip fire muzzle rise');
     }
   }
 });

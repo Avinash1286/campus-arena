@@ -59,11 +59,55 @@ async function service(t,ctx) {
     const {messages} = await response.json();
     return messages;
   }
-  const enter = options => post({messages: [{type: 'enter', version: 2, ...options}]});
+  const enter = options => post({messages: [{type: 'enter', version: ArenaWire.VERSION, ...options}]});
   const send = ({code, token}, ...messages) => post({code, token, messages});
   const poll = async (...args) => (await send(...args)).at(-1);
   return {env,fetch,post,enter,send,poll,db};
 }
+
+test('upgrading a live lobby preserves its original pads and new invites require the campus version',async t=>{
+  const {db,enter,poll}=await service(t);
+  let now=1_750_000_000_000;
+  t.mock.method(Date,'now',()=>now);
+  assert.match((await enter({create:true,version:2}))[0].message,/refresh/i);
+  for(const legacy of [true,false]) {
+    const [host]=await enter({create:true,capacity:2,mode:'solo'});
+    const key='v2/'+host.code;
+    const stored=()=>JSON.parse(db.prepare('SELECT state FROM duel_rooms WHERE code=?')
+      .get(key).state.split('\n')[0]);
+    assert.equal(stored().campus,true);
+    if(legacy) {
+      const original=stored();
+      delete original.campus;
+      db.prepare('UPDATE duel_rooms SET state=? WHERE code=?').run(JSON.stringify(original)+'\n',key);
+    }
+    const [guest]=await enter({code:host.code});
+    for(const peer of [host,guest])await poll(peer,{type:'loaded'},{type:'ready',value:true});
+    now+=3100;
+    const {round,match}=await poll(host);
+    assert.equal(Number.isInteger(match.area),!legacy);
+    for(let seq=1;seq<=13;seq++) {
+      now+=72;
+      await poll(host,{type:'input',round,seq,yaw:match.players[0].yaw,pitch:0,forward:0,right:0,fire:true,aim:true});
+      await poll(guest);
+    }
+    // Keep both seats active through the whole respawn. The service
+    // limits catch-up to one second of simulation per append.
+    for(let n=0;n<6;n++) {
+      now+=500;
+      await poll(host);
+      await poll(guest);
+    }
+    const fresh=await poll(guest);
+    assert.equal(fresh.match.players[1].deaths,1);
+    assert.equal(fresh.match.players[1].respawn,0);
+    assert.equal(fresh.match.area,match.area);
+    assert.equal(stored().campus,!legacy);
+    assert.ok(stored().match.pad.every(i=>legacy ? i<144 : i>=144));
+    assert.deepEqual((await poll(host)).match,fresh.match);
+    for(const peer of [host,guest])await poll(peer,{type:'leave'});
+  }
+});
 
 test('D1 polling preserves a duel through racing updates, pauses and rejoining', async t => {
   const {env,fetch,post,enter,poll} = await service(t);
@@ -88,7 +132,7 @@ test('D1 polling preserves a duel through racing updates, pauses and rejoining',
   now += 2800;
   const start = await poll(b);
   assert.equal(start.phase, 'play');
-  const pulse = {type: 'input', round: start.round, forward: 0, right: 0, yaw: 0, pitch: 0, fire: true};
+  const pulse = {type: 'input', round: start.round, forward: 0, right: 0, yaw: start.match.players[0].yaw, pitch: 0, fire: true};
   for (let seq = 1; seq <= 12; seq++) {
     now += 75;
     const host = await poll(a, {...pulse, seq});
@@ -131,7 +175,7 @@ test('a lost rejoin welcome can be recovered on a fresh channel without restarti
   now+=3100;
   const start=await poll(host);
   assert.equal(start.phase,'play');
-  const input={type:'input',round:start.round,forward:0,right:0,yaw:0,pitch:0,fire:true};
+  const input={type:'input',round:start.round,forward:0,right:0,yaw:start.match.players[0].yaw,pitch:0,fire:true};
   for (let seq=1;seq<=12;seq++) {
     now+=75;
     await poll(host,{...input,seq});
@@ -165,7 +209,7 @@ test('a lost rejoin welcome can be recovered on a fresh channel without restarti
         messages.push(m);
         if (m.type!=='welcome') {channel.close(false);resolve(messages);}
       };
-      channel.open({type:'enter',version:2,code,token:seat.token});
+      channel.open({type:'enter',version:ArenaWire.VERSION,code,token:seat.token});
     });
   }
   assert.equal(await reconnect(guest),null);
@@ -242,7 +286,7 @@ test('eight simultaneous sends survive checkpoint races, capacity, out-of-order 
   const {env,send}=await service(t,{waitUntil:p=>tasks.push(p)});
   let now=1_750_000_000_000;
   t.mock.method(Date,'now',()=>now);
-  const enter=async extra=>(await send({},{type:'enter',version:2,...extra}))[0];
+  const enter=async extra=>(await send({},{type:'enter',version:ArenaWire.VERSION,...extra}))[0];
   const h=await enter({create:true,name:'Nova 🌠'});
   const code=h.code;
   const roster=[h,...await Promise.all(Array.from({length:7},(_,i)=>enter({code,name:'Guest '+i})))];

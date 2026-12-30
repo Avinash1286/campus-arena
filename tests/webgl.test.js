@@ -78,7 +78,12 @@ test('WebGL 2 draws hands and the shoulder view, and G restores bounced light', 
       try {return frame();} finally {ArenaPose[method]=solve;}
     }
     try {
+      // This real starting lane has a hedge behind the player. A camera
+      // checked only at eye height would hide the entire torso from view.
+      const originalSeed=ArenaGame.seedFor;
+      ArenaGame.seedFor=()=>157;
       byId('ready').click();
+      ArenaGame.seedFor=originalSeed;
       const on=frame(),off=frame('KeyG'),back=frame('KeyG');
       const noHands=without('first','hands'),third=frame('KeyV'),noBody=without('character','body');
       const total=on.length/4;
@@ -93,7 +98,7 @@ test('WebGL 2 draws hands and the shoulder view, and G restores bounced light', 
           hands++;
           if(gain>=2)litHands++;
         }
-        // Skip the bottom sixth, where the body's shadow falls on the court.
+        // Skip the bottom sixth, where the body's shadow falls on the ground.
         if(i>third.length/6 && difference(third,noBody,i)>30)body++;
         if(difference(third,on,i)>30)moved++;
       }

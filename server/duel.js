@@ -41,7 +41,6 @@ const ArenaGame = (() => {
       for (const sign of [1,-1]) valid.push([cx+x,cz+sign*z]);
     }
     const data={walker,cx,cz,pads:valid,split};
-    data.spawns=spawning.prepare(data);
     // These paired ground sites stay off opening lanes and capture points.
     data.supplies=[];
     for (const [kind,u,v] of [['shield',24,-15],['ammo',29,1],['shield',37,77],['ammo',45,-67]]) {
@@ -50,6 +49,7 @@ const ArenaGame = (() => {
         if(walker.clearAtLeast([x,z],2.4))data.supplies.push({id:data.supplies.length,x,y:walker.floor([x,z]),z,kind});
       }
     }
+    data.spawns=spawning.prepare(data,world);
     layouts.set(world,data);
     return data;
   }
@@ -139,9 +139,9 @@ const ArenaGame = (() => {
   }
 
   const FRAG_RADIUS=.55, FRAG_FUSE=Math.round(TICK_RATE*2.2), FRAG_REACH=34;
-  function surfaceNormal(g,block) {
-    if (!block || g.y>=block.top+FRAG_RADIUS-.0001) return [0,1,0];
-    if (g.y<=block.bottom-FRAG_RADIUS+.0001) return [0,-1,0];
+  function surfaceNormal(g,block,radius=FRAG_RADIUS) {
+    if (!block || g.y>=block.top+radius-.0001) return [0,1,0];
+    if (g.y<=block.bottom-radius+.0001) return [0,-1,0];
     const [x,z,w,d,c,s]=block.shape,dx=g.x-x,dz=g.z-z;
     if (d===undefined) {
       const r=Math.hypot(dx,dz)||1;
@@ -211,12 +211,16 @@ const ArenaGame = (() => {
     const teams=rules.team(mode);
     const map=layout(world),{walker,cx,cz,pads}=map;
     seed=saved?.seed ?? seed;
-    const pad=saved ? saved.pad.slice() : spawning.opening(map,roster,teams,seed);
-    const recent=saved?.recent?.slice() ?? [];
+    const area=spawning.roundArea(map,mode,seed,saved);
+    const cases=area?.supplies??map.supplies;
+    const pad=saved ? saved.pad.slice() : spawning.opening(map,roster,teams,seed,area);
+    // Count opening seats too, so early respawns avoid every starting spot.
+    const recent=saved?.recent?.slice() ?? (!saved && area ? roster.map(i=>[pad[i],0,i]) : []);
     function spawn(i,old) {
       const [x,z]=pads[pad[i]];
       const team=teams ? old?.team ?? (roster.indexOf(i)%2) : -1;
-      return {team,points:old?.points || 0,x,z,y:walker.floor([x,z])+world.eye,yaw:Math.atan2(cx-x,z-cz),pitch:0,
+      return {team,points:old?.points || 0,x,z,y:walker.floor([x,z])+world.eye,
+        yaw:Math.atan2((area?.x??cx)-x,z-(area?.z??cz)),pitch:0,
         vx:0,vz:0,vy:0,grounded:true,grace:5,crouch:0,sprint:false,jumpHeld:false,slide:0,duckHeld:false,
         hp:100,grenades:1,respawn:0,protection:old ? PROTECT : 0,away:false,
         score:old?.score || 0,deaths:old?.deaths || 0,hits:old?.hits || 0,
@@ -224,15 +228,19 @@ const ArenaGame = (() => {
     }
     const players=saved ? saved.players.map(p=>p && {grenades:1,...p,mags:[...p.mags]}) :
       pad.map((_,i)=>roster.includes(i) ? spawn(i) : null);
-    if(!saved && teams) {
+    if(!saved && teams && !area) {
       for (const p of players) if(p) p.yaw=p.team===0 ? 0 : Math.PI;
     } else if(!saved && roster.length===2) {
       for (const id of roster) {
         const p=players[id],other=players[roster[0]===id?roster[1]:roster[0]];
         p.yaw=Math.atan2(other.x-p.x,p.z-other.z);
       }
+    } else if(!saved && area) {
+      // The lead pair have a clear duel lane. Extra seats may be around
+      // a corner from the action, so face a usable route into the fight.
+      for(const id of roster.slice(2))players[id].yaw=spawning.exitYaw(map,players[id],area);
     }
-    const goals=rules.objectives(mode,players,layout(world),saved,TICK_RATE);
+    const goals=rules.objectives(mode,players,map,saved,TICK_RATE,area);
     let tick=saved?.tick || 0, winner=saved?.winner ?? null, eventId=saved?.eventId || 0;
     let events=saved?.events || [],feed=saved?.feed || [];
     let grenades=(saved?.grenades||[]).map(g=>({...g})),blasts=saved?.blasts?.slice()||[];
@@ -271,9 +279,9 @@ const ArenaGame = (() => {
     }
     // The static cases come from the map. Only availability, collector
     // and amount travel over the wire. A case is awarded once per cycle.
-    const supplies=map.supplies.map((_,i)=>saved?.supplies?.[i] || [0,-1,0]);
+    const supplies=cases.map((_,i)=>saved?.supplies?.[i] || [0,-1,0]);
     function pickups() {
-      for (const s of map.supplies) {
+      for (const s of cases) {
         if(tick<supplies[s.id][0])continue;
         const shield=s.kind==='shield';
         let best=5.3**2,id=-1;
@@ -321,20 +329,35 @@ const ArenaGame = (() => {
         return {x:h[0]/64,y:h[1]/64,z:h[2]/64,crouch:h[3]/64,team:p.team};
       });
     }
-    function revive(i,sightLines) {
+    // Forecast once per wave, on copies. Use the real flight, bounce and
+    // rolling physics so a rebound off a wall is treated as a hazard too.
+    function unsafeSpots() {
+      const danger=[];
+      for(const g of grenades) {
+        const copy={...g},radius=FRAG_REACH+5;
+        danger.push({x:g.x,z:g.z,radius});
+        for(let n=0;copy.fuse>0 && n<FRAG_FUSE;n++)stepGrenade(walker,world,copy);
+        danger.push({x:copy.x,z:copy.z,radius});
+      }
+      return danger;
+    }
+    function revive(i,sightLines,danger) {
       const old=players[i];
-      pad[i]=spawning.choose(map,world,players,i,pad[i],recent,goals.markers,tick,seed,sightLines);
-      recent.push([pad[i],tick,i]);
-      if(recent.length>16)recent.shift();
+      pad[i]=spawning.choose(map,world,players,i,pad[i],recent,goals.markers,tick,seed,sightLines,area,danger);
+      recent.push([pad[i],tick,i,Math.round(old.x),Math.round(old.z)]);
+      if(recent.length>32)recent.shift();
       players[i]=spawn(i,old);
     }
     function faceRival(i) {
       const me=players[i];
-      let close=Infinity;
+      let close=Infinity,rival;
       for (const other of players) if (other && other!==me && (!teams || other.team!==me.team) && !other.respawn && !other.away) {
         const dist=Math.hypot(me.x-other.x,me.z-other.z);
-        if (dist<close) {close=dist;me.yaw=Math.atan2(other.x-me.x,me.z-other.z);}
+        if (dist<close) {close=dist;rival=other;}
       }
+      // A trade can return one player a few ticks earlier than every
+      // opponent. Face the route to the active area until a rival is up.
+      if(rival || area)me.yaw=spawning.exitYaw(map,me,rival || area);
     }
     function step(inputs=[]) {
       if (winner!==null) return;
@@ -350,12 +373,11 @@ const ArenaGame = (() => {
       // Finish movement first. Each placement immediately reserves its spot
       // against the other players due to return on this same simulation tick.
       if(returning.length) {
-        const sightLines=new Map();
-        for (const i of returning) revive(i,sightLines);
+        const sightLines=new Map(),danger=unsafeSpots();
+        for (const i of returning) revive(i,sightLines,danger);
         for (const i of returning) faceRival(i);
       }
-      for(let i=0;i<players.length;i++) for(let j=i+1;j<players.length;j++)
-        motion.contact(walker,world,players[i],players[j]);
+      motion.resolveContacts(walker,world,players);
       // Round travel is finite. Integrate gravity in plan units and sweep
       // the full arc segment each tick so a fast round cannot skip thin cover.
       for (const i of fired) {
@@ -460,14 +482,14 @@ const ArenaGame = (() => {
       players[id]=null;grenades=grenades.filter(g=>g.by!==id);flights=flights.filter(r=>r.by!==id);
     }
     function snapshot() {
-      return {tick,ticksLeft:ROUND-tick,winner,...goals.snapshot(),
+      return {tick,ticksLeft:ROUND-tick,winner,...(area && {area:area.index}),...goals.snapshot(),
         grenades:grenades.map(g=>({...g})),blasts:blasts.slice(),
         players:players.map(p=>p && {...p,mags:[...p.mags]}),supplies:supplies.slice(),events:events.slice(),feed:feed.slice()};
     }
     return {step,throwFrom,snapshot,setAway,drop,markers:goals.markers,status:()=>({tick,winner}),peek:()=>players,
       checkpoint:()=>({...snapshot(),seed,recent:recent.slice(),pad:pad.slice(),history:history.slice(),flights:flights.map(r=>({...r})),eventId})};
   }
-  return {createDuel,layout,stepGrenade,FRAG_FUSE,FRAG_REACH,closest,sight,shotRay,stepWeapon,freshArms,seedFor:spawning.seedFor,
+  return {WORLD_FILE:'world.json?v=3',createDuel,layout,stepGrenade,surfaceNormal,FRAG_FUSE,FRAG_REACH,closest,sight,shotRay,stepWeapon,freshArms,seedFor:spawning.seedFor,
     rules,TICK_RATE,GOAL,ROUND,RESPAWN,PROTECT,REWIND,MAX_PLAYERS,WEAPONS};
 })();
 if (typeof module!=='undefined') module.exports=ArenaGame;

@@ -141,10 +141,27 @@ function createMapView(canvas, world, walker, roam=false) {
     }
   }
 
-  function glow(x,y,r,color) {
+  function glow(x,y,r,color,k) {
+    g.save();g.globalAlpha=k;
     const light=g.createRadialGradient(x,y,0,x,y,r);
-    light.addColorStop(0,'#fff'); light.addColorStop(.22,color); light.addColorStop(1,color+'00');
+    light.addColorStop(0,'#fff');light.addColorStop(.24,color);light.addColorStop(.63,color+'54');light.addColorStop(1,color+'00');
     g.fillStyle=light;g.fillRect(x-r,y-r,r*2,r*2);
+    g.restore();
+    return light;
+  }
+  function flare(x,y,r,k,angle) {
+    g.save();g.translate(x,y);g.rotate(angle);
+    const light=glow(0,0,r,'#ff9232',k*.53);
+    if(k>.15 && r>3) {
+      // Stretch one radial gradient in three directions for a soft-edged
+      // plume. Sharing the stops avoids extra allocations on a busy frame.
+      g.globalAlpha=k;g.fillStyle=light;
+      for(let j=0;j<3;j++) {
+        g.rotate(1.058);g.save();g.scale(1.09-.11*j,.29);
+        g.fillRect(-r,-r,r*2,r*2);g.restore();
+      }
+    }
+    g.restore();
   }
 
   let playersAtlas,gear,unarmed,atlasReady;
@@ -156,9 +173,9 @@ function createMapView(canvas, world, walker, roam=false) {
   // Decode only the sheets for the requested mode. A reused renderer may
   // also switch modes, so never substitute a combat tile while loading.
   function playerSheet(free) {
-    if(free)return unarmed ||= sheet('roam.webp');
+    if(free)return unarmed ||= sheet('roam.webp?v=3');
     if(!playersAtlas) {
-      playersAtlas=sheet('players.webp');
+      playersAtlas=sheet('players.webp?v=3');
       gear=sheet('gear.webp');
     }
     return playersAtlas;
@@ -196,16 +213,20 @@ function createMapView(canvas, world, walker, roam=false) {
     return sprite;
   }
   function rowOf(p,step) {
-    if(atlas===unarmed) {
-      const moving=step?.weight>.21;
-      if(p.slide)return 9;
-      if(p.crouch>.48)return moving?16+Math.floor(step.total*2)%4:7;
-      if(!p.grounded)return 8;
-      if(!moving)return 0;
-      return (p.sprint || step.sprint>.5?10:1)+Math.floor(step.total*3)%6;
-    }
-    return p.slide?9:p.crouch>.48?7:!p.grounded?8:p.reload?10:
-      step?.weight>.21?1+Math.floor(step.total*3)%6:p.weapon?10+p.weapon:0;
+    const free=atlas===unarmed,duck=p.crouch>.48,moving=step?.weight>.21;
+    if(p.slide)return 9;
+    if(duck && (!free || !moving))return 7;
+    if(!p.grounded)return 8;
+    if(!free && p.reload)return 10;
+    if(!moving)return free || !p.weapon?0:10+p.weapon;
+    // Reverse the order of the same contact poses while backpedalling.
+    // The smoothed direction prevents a brief correction flipping the feet.
+    const reverse=step.dirX!==undefined ?
+      step.dirX*Math.sin(p.yaw)-step.dirZ*Math.cos(p.yaw)<-.1 :
+      p.vx*Math.sin(p.yaw)-p.vz*Math.cos(p.yaw)<-1;
+    const rows=duck?4:6,index=Math.floor(step.total*rows/2)%rows;
+    const first=duck?16:free && (p.sprint || step.sprint>.5)?10:1;
+    return first+(reverse?(rows-index)%rows:index);
   }
   function person(p,fx,i) {
     const floor=p.y-10+3.25*p.crouch;
@@ -279,13 +300,14 @@ function createMapView(canvas, world, walker, roam=false) {
     });
   }
   function spark(p,fx,i) {
-    if(atlas===unarmed)return;
-    const shot=fx.now-(fx.flashes[i]??-2000);
-    if (shot<78) {
-      const tip=ArenaPose.character(p,fx,i).tip;
-      const [tx,ty,tz]=project(...tip);
-      if (tz>.45 && !occluded(...tip)) glow(tx/tz,ty/tz,(1-shot/78)*1.7*f/tz,'#ff9532');
-    }
+    if(atlas===unarmed || p.equip || fx.flashes[i]==null)return;
+    const k=ArenaFire.flash(p.weapon,fx.now-fx.flashes[i],fx.dt);
+    if(!k)return;
+    const tip=ArenaPose.character(p,fx,i).tip;
+    const [tx,ty,tz]=project(...tip);
+    if(tz<.45 || Math.abs(tx/tz)>W/2+24 || Math.abs(ty/tz)>H/2+24 || occluded(...tip))return;
+    const r=ArenaFire.profiles[p.weapon].radius*f/tz*(.59+.41*k);
+    flare(tx/tz,ty/tz,Math.min(H*.18,r),k,(p.shots||0)*2.4);
   }
 
   // Rear sight centres in the hip tiles, relative to (348,104). The last
@@ -295,20 +317,47 @@ function createMapView(canvas, world, walker, roam=false) {
     {x:225,y:116,bore:38,entry:43}, {x:177,y:103,bore:24,entry:26}, null,
     {x:288,y:127,bore:60,entry:76}, null, {x:246,y:112,bore:39,entry:46}
   ];
+  // Rear notch projected from the Breaker and Finch hip poses. While
+  // aiming, recoil on these two sights is along the optical axis.
+  const irons={2:{x:231,y:184,kick:.044},4:{x:136,y:103,kick:.036}};
+  // Store the tip in baked sprite coordinates. The exact same transforms
+  // then apply to the sprite and its flash as the weapon recoils and sways.
+  const tips=[];
+  function bakedTip(weapon,pose) {
+    const key=weapon*4+pose;
+    if(tips[key])return tips[key];
+    const p={weapon,ads:+(pose===1),equip:0,reload:0};
+    const fx={id:0,now:1400,elapsed:0,land:0,swayX:0,swayY:0,bob:0,
+      steps:[],kick:pose===3?.62:0,flashes:pose===3?[1361]:[]};
+    const {tip:[x,y,z],focal}=ArenaPose.first(p,fx,1460/650);
+    const unit=focal[1]*260/z;
+    return tips[key]={x:x*unit,y:-y*unit,unit};
+  }
   function first(me,fx) {
     const scale=Math.min(1,W/H)*H/520;
     const swing=ArenaPose.animate(me,fx,fx.id);
     const aim=me.ads,hip=1-aim;
-    const lift=ArenaPose.optic && aim>0 && aim<=.44 && sights[me.weapon];
-    const pose=aim>.62?1:swing.handling>.64?2:lift && aim>=.25?1:fx.fire>.54?3:0;
+    const iron=irons[me.weapon];
+    const lift=aim>0 && (iron || (ArenaPose.optic && aim<=.44 && sights[me.weapon]));
+    const pose=aim>.62?1:swing.handling>.64?2:lift && aim>=.25?1:!lift && fx.fire>.54?3:0;
     const sprint=fx.steps[fx.id]?.sprint||0;
     const x=(fx.bob*7-70*fx.swayX-8*fx.kick-36*sprint)*hip;
     const y=(fx.bob*4+49*fx.swayY-8*fx.kick*(pose===3?.1:1)+fx.land*45+31*sprint)*hip;
     g.save();
     g.scale(scale,scale);
     g.translate(x+24*swing.dip,y+swing.swap*138+69*swing.dip);
-    g.rotate((.022*fx.bob+.171*sprint-.119*fx.swayX)*hip-.024*fx.kick+.106*swing.dip);
-    if (lift && pose!==2) {
+    g.rotate((.022*fx.bob+.171*sprint-.119*fx.swayX)*hip-.024*fx.kick*(iron?hip:1)+.106*swing.dip);
+    if (aim && iron && pose!==2) {
+      // Translate both tiles about the same rear notch. The time curve
+      // matches the arm raise in the 3D rig, including its eased finish.
+      const a=Math.max(0,Math.min(1,(aim-.18)/.69));
+      const t=hip*(1-a*a*(3-2*a))/(1+aim*.24)-(pose===1?0:1);
+      g.translate(iron.x*t,iron.y*t);
+      if(pose===1) {
+        const kick=1+iron.kick*fx.kick*aim;
+        g.scale(kick,kick);
+      }
+    } else if (lift && pose!==2) {
       // Keep the bore on one path when the sprite turns towards the eye.
       // At .44 aim about a third of the initial offset remains.
       const t=(pose===1?1:0)-1.5*aim;
@@ -316,29 +365,70 @@ function createMapView(canvas, world, walker, roam=false) {
       if (pose===1) g.scale(lift.entry/lift.bore,lift.entry/lift.bore);
     } else if(pose===0) g.translate(-132*aim,-83*aim);
     g.drawImage(gear,936*pose,416*me.weapon,936,416,-348,-104,936,416);
+    if(fx.fire && !me.equip && pose!==2) {
+      const k=ArenaFire.flash(me.weapon,fx.now-fx.flashes[fx.id],fx.dt);
+      if(k) {
+        const tip=bakedTip(me.weapon,pose);
+        const r=tip.unit*ArenaFire.profiles[me.weapon].radius*.72*(1-.47*aim)*(.59+.41*k);
+        flare(tip.x,tip.y,r,k*(1-.82*aim),(me.shots||0)*2.4);
+      }
+    }
     g.restore();
-    if(fx.fire && aim<.58) {
-      const rig=ArenaPose.first(me,fx,W/H),[x,y,z]=rig.tip;
-      glow(x*rig.focal[0]*W*.5/z,-y*rig.focal[1]*H*.5/z,H*.091*fx.fire,'#ff8c22');
+  }
+  function traces(fx) {
+    for(const trail of fx.trails||[]) {
+      const head=ArenaFire.streak(trail,fx.now);
+      if(!head)continue;
+      const {x,y,z}=trail.to,[a,b,d]=project(x,y,z);
+      if(d<2.7 || Math.abs(a/d)>W/2+8 || Math.abs(b/d)>H/2+8 || occluded(x,y,z))continue;
+      const tint=trail.hit?(trail.critical?'#ffac3f':'#bbff52'):'#ffbf5b';
+      const aim=trail.who===fx.id && !fx.third && fx.actors?.[fx.id]?.ads>.5;
+      if(!fx.low && !aim) {
+        const [u,v,w]=project(head.x,head.y,head.z);
+        if(w>1.3 && !occluded(head.x,head.y,head.z) &&
+           !occluded((x+head.x)/2,(y+head.y)/2,(z+head.z)/2)) {
+          g.save();g.globalAlpha=head.alpha;
+          g.strokeStyle='#ffe2a3';g.lineWidth=Math.max(.8,Math.min(2.6,head.power*f*.11/d));
+          g.beginPath();g.moveTo(u/w,v/w);g.lineTo(a/d,b/d);g.stroke();g.restore();
+        }
+      }
+      const size=Math.min(H*.046,head.power*f/d*(trail.hit?1.76:1.17));
+      glow(a/d,b/d,Math.max(1.25,size)*(.52+.48*head.k),tint,.86*head.k);
     }
   }
   function particles(fx) {
+    traces(fx);
     for(const b of fx.debris) {
       if (b.age<=0) continue;
       const [x,y,d]=project(b.x,b.y,b.z);
-      if (d<.54 || d>190 || Math.abs(x/d)>W/2 || Math.abs(y/d)>H/2) continue;
+      if(d<.54 || d>235*fx.zoom || Math.abs(x/d)>W/2 || Math.abs(y/d)>H/2)continue;
       const k=1-b.age/b.life,caseShot=b.kind==='case'||b.kind==='shell';
+      if(b.kind==='mark') {
+        const [nx,ny,nz]=b.normal,dx=eye.x-b.x,dy=eye.y-b.y,dz=eye.z-b.z;
+        const facing=dx*nx+dy*ny+dz*nz;
+        const radius=.215*b.power*f/d;
+        if(facing<=0 || radius<.54 || d>120*fx.zoom || occluded(b.x,b.y,b.z))continue;
+        g.save();g.globalAlpha=Math.min(.89,k*4);
+        const angle=Math.atan2((nx*S-nz*C)*U-ny*V,nx*C+nz*S);
+        g.fillStyle='#241e19';g.beginPath();
+        g.ellipse(x/d,y/d,radius*facing/Math.hypot(dx,dy,dz),radius,angle,0,Math.PI*2);
+        g.fill();g.restore();
+        continue;
+      }
       if (occluded(b.x,b.y,b.z)) continue;
       g.save();
       g.translate(x/d,y/d);g.rotate(b.angle);g.globalAlpha=k;
       const scale=Math.max(1.25,f/d*.107);
       if(b.kind==='dust') {
-        g.fillStyle='#ffeed44d';g.beginPath();g.arc(0,0,scale*(1+b.age*28),0,Math.PI*2);g.fill();
+        const r=Math.min(H*.08,(.3+b.age*4.8)*b.power*f/d);
+        g.fillStyle=b.soft?'#84552745':'#ffeed43b';g.beginPath();g.arc(0,0,r,0,Math.PI*2);g.fill();
       } else if (caseShot) {
         g.fillStyle=b.kind==='case'?'#ce954d':'#a63222';g.fillRect(-scale,-.45*scale,scale*2,scale);
         g.fillStyle='#ffde76';g.fillRect(-scale,-.45*scale,scale*2,scale*.33);
       } else {
-        g.fillStyle=b.kind==='tag'?'#abffff':'#ffd262';g.fillRect(-scale,-scale*.4,scale*2,scale*.8);
+        g.fillStyle=b.kind==='tag'?'#bbff52':b.kind==='critical'?'#ffac3f':
+          b.kind==='soil'?'#5b421f':b.kind==='chip'?'#aea897':'#ffd262';
+        g.fillRect(-scale,-scale*.4,scale*2,scale*.8);
       }
       g.restore();
     }
@@ -413,6 +503,12 @@ function createMapView(canvas, world, walker, roam=false) {
     rim(r*1.032);g.fillStyle='#10171c';g.fill();
     rim(r);g.clip();
     g.drawImage(glass,-w/2-x,-h/2-y);
+    if(fx.fire) {
+      const k=ArenaFire.flash(self.weapon,fx.now-fx.flashes[fx.id],fx.dt);
+      const flare=g.createRadialGradient(0,0,r*.63,0,0,r);
+      flare.addColorStop(0,'#ffa14200');flare.addColorStop(1,'#ffa14299');
+      g.save();g.globalAlpha=k;g.fillStyle=flare;g.fillRect(-r,-r,r*2,r*2);g.restore();
+    }
     const shade=g.createRadialGradient(0,0,r*.6,0,0,r);
     shade.addColorStop(0,'#00141b00');shade.addColorStop(.81,'#0955631b');
     shade.addColorStop(1,'#07192266');

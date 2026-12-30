@@ -15,7 +15,9 @@ const ArenaMotion = (() => {
     return [Math.sin(yaw)*d, Math.sin(pitch), -Math.cos(yaw)*d];
   };
   const maps = new WeakMap();
-  const CELL = 40, GROUND = .7, STEP_DOWN = 1.35;
+  // The steepest campus stairs descend 1.729 units per tread. Keep feet
+  // planted there, but still fall from the 1.95-unit bank and taller drops.
+  const CELL = 40, GROUND = .7, STEP_DOWN = 1.8, CONTACT=3.58;
   const inBounds=(area,x,z)=>x>=area.x0 && x<=area.x1 && z>=area.z0 && z<=area.z1;
   function terrain(walker, world) {
     if (maps.has(world)) return maps.get(world);
@@ -59,7 +61,17 @@ const ArenaMotion = (() => {
     });
     // Eye-level rays can skip the banks and other low cover in one step.
     for (const list of index.values()) list.sort(highestFirst);
-    const data = {index, heights, levels, basins, stamp:0};
+    const grid=world.cameraGrid;
+    let scenery;
+    if(grid) {
+      scenery=new Uint16Array(grid.width*grid.height);
+      let cell=0;
+      for(const value of grid.data) {
+        cell+=Math.floor(value/65536);
+        scenery[cell]=value&65535;
+      }
+    }
+    const data = {index, heights, levels, basins, scenery, stamp:0};
     maps.set(world,data);
     return data;
   }
@@ -239,39 +251,117 @@ const ArenaMotion = (() => {
     }
     return dist;
   }
-  // Inelastic contact between equal-mass players. Remove only closing
-  // speed along the contact normal, preserving tangential momentum. A client
-  // can resolve its own side without editing the remote snapshot.
-  function contact(walker,world,a,b,local=false) {
+  function touching(world,a,b,limit) {
     if(!a || !b || a.respawn || b.respawn || a.away || b.away)return false;
-    const x=b.x-a.x,z=b.z-a.z,min=3.58;
-    if(x*x+z*z>=min*min || feet(a,world)>b.y+.67 || feet(b,world)>a.y+.67)return false;
+    const x=b.x-a.x,z=b.z-a.z;
+    return x*x+z*z<limit*limit && feet(a,world)<=b.y+.67 && feet(b,world)<=a.y+.67;
+  }
+  function impulse(p,x,z) {
+    p.vx+=x;p.vz+=z;
+    const speedSq=p.vx*p.vx+p.vz*p.vz;
+    if(speedSq>46**2) {
+      const k=46/Math.sqrt(speedSq);
+      p.vx*=k;p.vz*=k;
+    }
+  }
+  function push(walker,world,p,nx,nz,amount) {
+    const base=feet(p,world);
+    const [x,z,support]=moveBody(walker,world,p,base,amount*nx,amount*nz);
+    const dx=x-p.x,dz=z-p.z,step=dx*nx+dz*nz;
+    // A wall can absorb some of the transferred velocity. Its normal is
+    // the part of the requested displacement the walker could not take.
+    if(step<amount-1e-5) {
+      const wx=amount*nx-dx,wz=amount*nz-dz;
+      const into=(p.vx*wx+p.vz*wz)/(wx*wx+wz*wz);
+      if(into>0) {p.vx-=into*wx;p.vz-=into*wz;}
+    }
+    p.x=x;p.z=z;
+    // Even a motionless rejoining player can push someone off a rail.
+    // Clear stale ground contact before stepMove's idle shortcut runs.
+    if(p.grounded && base-support>=STEP_DOWN)p.grounded=false;
+    else if(p.grounded || support>base)p.y+=support-base;
+    return step;
+  }
+  // Equal-mass inelastic impact. Only positional separation accelerates
+  // on repeat passes. Never scale the impulse or add bounce to a crowd.
+  function separate(walker,world,a,b,local,scale) {
+    const x=b.x-a.x,z=b.z-a.z;
     const d=Math.hypot(x,z),nx=d>.0001?x/d:1,nz=d>.0001?z/d:0;
-    const gap=min-d;
+    const gap=(CONTACT-d)*scale;
     const closing=Math.max(0,(a.vx-b.vx)*nx+(a.vz-b.vz)*nz)*.5;
-    function push(p,amount,sign,impulse) {
-      const base=feet(p,world);
-      const [x,z,support]=moveBody(walker,world,p,base,amount*nx*sign,amount*nz*sign);
-      const step=((x-p.x)*nx+(z-p.z)*nz)*sign;
-      p.x=x;p.z=z;
-      p.vx+=nx*sign*impulse;p.vz+=nz*sign*impulse;
-      const speed=Math.hypot(p.vx,p.vz);
-      if(speed>46) {p.vx*=46/speed;p.vz*=46/speed;}
-      // Even a motionless rejoining player can push someone off a rail.
-      // Clear stale ground contact before stepMove's idle shortcut runs.
-      if(p.grounded && base-support>=STEP_DOWN)p.grounded=false;
-      else if(p.grounded || support>base)p.y+=support-base;
-      return step;
+    if(closing>0) {
+      impulse(a,-nx*closing,-nz*closing);
+      if(!local)impulse(b,nx*closing,nz*closing);
     }
-    let remaining=gap-push(a,local?gap:gap*.5,-1,closing);
-    if(!local && remaining>.0001) {
-      remaining-=push(b,remaining,1,closing);
-      if(remaining>.0001)push(a,remaining,-1,0);
+    const left=push(walker,world,a,-nx,-nz,local?gap:gap*.5);
+    if(local)return;
+    const remaining=gap-left;
+    if(remaining<=.0001)return;
+    const shortfall=remaining-push(walker,world,b,nx,nz,remaining);
+    if(shortfall>.0001)push(walker,world,a,-nx,-nz,shortfall);
+    // The wall removed speed from one player. Resolve the residual closing
+    // speed against that stationary surface without killing lateral motion.
+    if(shortfall>.0001 || left<gap*.5-.0001) {
+      const sign=shortfall>.0001?1:-1,p=sign===1?a:b;
+      const into=Math.max(0,(p.vx*nx+p.vz*nz)*sign)*sign;
+      p.vx-=into*nx;p.vz-=into*nz;
     }
+  }
+  // Prediction can resolve its own side without editing the remote snapshot.
+  function contact(walker,world,a,b,local=false) {
+    if(!touching(world,a,b,CONTACT))return false;
+    separate(walker,world,a,b,local,1);
     return true;
+  }
+  function resolveContacts(walker,world,players) {
+    // A later pair can push an earlier one together again. Sweep until the
+    // remaining overlap is under a third of a millimetre. A bounded number
+    // of passes also handles a physically impossible squeeze in a corner.
+    const n=players.length;
+    for(let pass=0;pass<32;pass++) {
+      const limit=CONTACT-(pass?.002:1e-7);
+      let hit=false;
+      for(let i=0;i<n;i++)for(let j=i+1;j<n;j++) {
+        const a=players[i],b=players[j];
+        if(!touching(world,a,b,limit))continue;
+        separate(walker,world,a,b,false,pass?1.65:1);
+        hit=true;
+      }
+      if(!hit || n===2)break;
+    }
   }
   function pointAt(p,d,t) {
     return {x:p.x+d[0]*t,y:p.y+d[1]*t,z:p.z+d[2]*t};
+  }
+  // A boom from the eye can pass just above a hedge while the camera is
+  // looking straight through it at the player's back. Keep the upper
+  // torso in view too. Both probes shorten the same boom, so rendering,
+  // server-side reticle convergence and pings all agree on the eye point.
+  function cameraLimit(walker,world,p,ray,length) {
+    const limit=clamp(trace(walker,world,p,ray,length+1,1.1)-.65,0,length);
+    if(limit<=.01)return limit;
+    const drop=3.4-1.1*(p.crouch||0);
+    const origin={x:p.x,y:p.y-drop,z:p.z};
+    const dx=ray[0]*limit,dy=ray[1]*limit+drop,dz=ray[2]*limit;
+    const span=Math.hypot(dx,dy,dz);
+    const visible=trace(walker,world,origin,[dx/span,dy/span,dz/span],span,.65);
+    const stop=visible<span ? Math.max(0,visible*limit/span-.5) : limit;
+    if(!world.cameraGrid || stop<=.01)return stop;
+    // Probe the wedge between eye, torso and camera for overhangs or
+    // tree trunks outside the walking solids. Keep them out of shot rays.
+    const {x0,z0,width,height,step}=world.cameraGrid;
+    const {scenery}=terrain(walker,world);
+    for(let t=step*.25;t<=stop;t+=step*.36) {
+      const u=Math.floor((p.x+ray[0]*t-x0)/step),v=Math.floor((p.z+ray[2]*t-z0)/step);
+      if(u<0 || u>=width || v<0 || v>=height)continue;
+      const mask=scenery[v*width+u];
+      if(!mask)continue;
+      const y=p.y+ray[1]*t-4;
+      const hi=Math.min(15,Math.floor((y+1.4)/2));
+      const lo=Math.max(0,Math.floor((y+.6-drop*(1-t/stop))/2));
+      if(hi>=lo && (((2<<hi)-(1<<lo))&mask))return Math.max(0,t-.85);
+    }
+    return stop;
   }
   function camera(walker, world, p, third, ads=p.ads??0) {
     const optic=p.weapon===0 || p.weapon===1 || p.weapon===3 || p.weapon===5;
@@ -284,7 +374,7 @@ const ArenaMotion = (() => {
     const len=Math.hypot(...offset), ray=offset.map(x=>x/len);
     // Ease along the already clipped shoulder path. Even against a wall the
     // camera starts moving immediately and follows the same path on release.
-    const limit=Math.max(0,Math.min(len,trace(walker,world,p,ray,len+1,1.1)-.65));
+    const limit=cameraLimit(walker,world,p,ray,len);
     const dist=limit*t*t*(3-2*t);
     return {...p,...pointAt(p,ray,dist),distance:dist};
   }
@@ -319,6 +409,7 @@ const ArenaMotion = (() => {
     if (point.y<walker.floor([point.x,point.z])-1e-6) point=pointAt(point,ray,-.001);
     return {id,...point,until:tick+6*TICK_RATE};
   }
-  return {TICK_RATE, METERS_PER_UNIT, GRAVITY, stepMove, contact, arenaBlockTop, camera, trace, direction, pointAt, mark, feet, intersect, mix, clamp, wrap};
+  return {TICK_RATE, METERS_PER_UNIT, GRAVITY, STEP_DOWN, stepMove, contact, resolveContacts,
+    arenaBlockTop, camera, cameraLimit, trace, direction, pointAt, mark, feet, intersect, mix, clamp, wrap};
 })();
 if (typeof module !== 'undefined') module.exports = ArenaMotion;

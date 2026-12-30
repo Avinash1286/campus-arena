@@ -183,3 +183,28 @@ test('a seven-unit correction is invisible on arrival and converges without cros
   close(x,5-.1-wall.radius);
   close(x,model.mine.x,.01);
 });
+
+test('local practice interpolates a bot smoothly across high refresh panels',()=>{
+  for(const hz of [90,120,144,165]) {
+    const model=prediction.create(flat,0,true);
+    const [me,rival]=createDuel(flat).snapshot().players;
+    const frame=1000/hz;
+    let previous,last=-1;
+    for(let i=0;i<=hz*3;i++) {
+      const at=i*frame,tick=Math.floor(at/ms+1e-9);
+      if(tick!==last) {
+        model.update({round:1,match:{players:[me,{...rival,x:tick*.6,vx:36}],tick},ack:0},tick*ms);
+        last=tick;
+      }
+      const sample=model.sample(at,frame,(at/ms)%1,0,0),x=sample.players[1].x;
+      if(i>=hz) {
+        close(sample.buffer,ms);
+        assert.ok(x-previous>0 && Math.abs((x-previous)-36/hz)<.01,'jump or hold at '+hz+' Hz');
+        assert.ok(sample.viewTick<=tick && at/ms-sample.viewTick<1.1);
+      }
+      previous=x;
+    }
+    const cmd=model.step({forward:1});
+    assert.ok(cmd.p.vz<0,'local input should take effect immediately');
+  }
+});

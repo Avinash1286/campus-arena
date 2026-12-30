@@ -21,7 +21,7 @@ function runRoom() {
 const cmd={type:'input',round:1,seq:1,weapon:0,yaw:1.56,pitch:.2,forward:0,right:0,pulses:[]};
 
 test('stale and replayed packets cannot amplify a single tap or replace its aim',()=>{
-  const room=runRoom(),shot={...cmd,pulses:[[1,1,0,0,0,0]]};
+  const room=runRoom(),shot={...cmd,pulses:[[1,1,room.match.peek()[0].yaw,0,0,0]]};
   // The fresh movement packet arrives before the one that originated the shot.
   room.command(0,{...shot,seq:3},3002);
   room.command(0,shot,3003);

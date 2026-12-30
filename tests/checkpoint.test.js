@@ -160,6 +160,7 @@ test('single input journal tuples preserve flags, optional fields and pulse orde
     if(mask&2)m.viewTick=0;
     if(mask&4)m.pulses=mask&8 ? [[23,7,-.333,1.21,39,4],[26,3,1.22,0,41,0]] : [];
     if(mask&16)m.seenEvent=213;
+    if(mask&32)m.life=mask%3;
     const command={code,token,actions:[m],at};
     const row=packCommand(command);
     assert.ok(Array.isArray(row));

@@ -99,12 +99,16 @@
     $('radar').setAttribute('aria-label',value?'Campus map':'Nearby activity');
   }
   function leave(message='') {
-    const wasRoaming=roaming;
+    const wasRoaming=roaming,local=wasRoaming || room?.practice;
     clearTimeout(retryTimer);clearTimeout(copyTimer);
     const active=transport;
     transport=preparing=null;
     active?.close(!message);
-    if (room && !message && room.code) stored('seat:'+room.code,null);
+    if (room && !message && room.code) {
+      stored('seat:'+room.code,null);
+      // The user can leave between retries, with no transport to close.
+      if (hosted && !active) ArenaNetwork.forgetRejoin(room.code);
+    }
     retrySince=room=state=graphics=null;
     play.dispose();display.leave();
     if (wasRoaming) setRoaming(false);
@@ -115,12 +119,12 @@
     $('loadout').disabled=false;
     $('shareLink').hidden=true;
     $('copyLabel').textContent='Copy link';
-    if (!message && !wasRoaming) {
+    if (!message && !local) {
       history.replaceState(null,'',location.pathname);
       $('joinCode').value='';
     }
-    page((wasRoaming || !!message) && !$('codeField').hidden);
-    if (wasRoaming) inviteFromURL();
+    page((local || !!message) && !$('codeField').hidden);
+    if (local) inviteFromURL();
     if (message) error(message);
     busy(false);
     $('nick').blur();
@@ -157,7 +161,7 @@
     display.enter();sound.unlock();
     stored('nick',name);$('error').hidden=true;
     busy(true);graphics=null;
-    connect({type:'enter',version:2,create,name,code,capacity:+$('capacity').value,mode:preferredMode,
+    connect({type:'enter',version:ArenaWire.VERSION,create,name,code,capacity:+$('capacity').value,mode:preferredMode,
       token:create?null:stored('seat:'+code)},practice);
   }
   $('entry').onsubmit=e=>{e.preventDefault();enter(false);};
@@ -243,7 +247,7 @@
   }
 
   async function welcome(msg,channel) {
-    room=msg;retrySince=0;
+    room=msg;
     $('home').hidden=true;$('lobby').hidden=false;
     $('ready').disabled=true;
     $('ready').textContent='Loading map…';
@@ -283,12 +287,14 @@
     }
   }
   function connect(enter,practice=false) {
-    const channel=transport=practice ? practiceChannel() : hosted ? ArenaNetwork.edge() : ArenaNetwork.socket();
+    const channel=transport=practice ? practiceChannel(play.worldData) : hosted ? ArenaNetwork.edge() : ArenaNetwork.socket();
     channel.receive=msg=>{
       if (channel!==transport) return;
       if (msg.type==='error') return leave(msg.message);
       if (msg.type==='welcome') return welcome(msg,channel);
       if (msg.type!=='state' || !room) return;
+      // A welcome alone does not mean the server received our loaded command.
+      if (msg.peers[room.id]?.loaded) retrySince=null;
       if (format.value!==msg.mode) setFormat(msg.mode);
       const ended=msg.phase==='end' && state?.phase==='play';
       if (state && state.phase==='lobby' && msg.peers.filter(Boolean).length>state.peers.filter(Boolean).length) sound.play('chime',.23);
@@ -303,11 +309,11 @@
       channel.close(false);transport=null;
       if (!room || practice) return leave('Could not reach the game. Check the connection and try again.');
       play.hide();
-      retrySince ||= Date.now();
+      retrySince ??= Date.now();
       if (Date.now()-retrySince>19000) return leave('Connection lost. Rejoin using the invite link.');
       $('status').textContent='Connection interrupted. Reconnecting…';
       $('ready').disabled=true;
-      retryTimer=setTimeout(()=>connect({type:'enter',version:2,code:room.code,token:room.token,name:$('nick').value}),650);
+      retryTimer=setTimeout(()=>connect({type:'enter',version:ArenaWire.VERSION,code:room.code,token:room.token,name:$('nick').value}),650);
     };
     channel.open(enter);
   }

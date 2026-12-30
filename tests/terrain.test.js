@@ -24,6 +24,18 @@ test('campus shots and camera sweeps land on the lawn, terrace, paved path and s
   }
 });
 
+test('the shoulder camera clears rendered overhangs and trunks without altering movement or shot geometry',()=>{
+  const geometry={...campus,cameraGrid:null},walker=makeWalker(campus);
+  for(const [mode,seed,slot] of [['teams',147,0],['posts',90,1],['posts',74,5],['posts',107,3]]) {
+    const p=createDuel(campus,null,[0,1,2,3,4,5,6,7],mode,[],seed).peek()[slot];
+    const view=camera(walker,campus,p,true),unclipped=camera(walker,geometry,p,true);
+    assert.ok(view.distance>6 && view.distance<unclipped.distance-1);
+    const dir=[(view.x-p.x)/view.distance,(view.y-p.y)/view.distance,(view.z-p.z)/view.distance];
+    close(trace(walker,campus,p,dir,30),trace(walker,geometry,p,dir,30));
+    close(camera(walker,campus,p,false).distance,0);
+  }
+});
+
 test('level and sloping shots hit the first face of a thin raised lawn',()=>{
   const world={...flat,lawns:[{top:3,path:[[40,-1],[40.1,-1],[40.1,1],[40,1]]}]};
   const walker=makeWalker(world),o={x:35,y:2,z:0};

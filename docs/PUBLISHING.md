@@ -21,9 +21,15 @@ Server time advances the simulation at 60 steps per second. The browser predicts
 
 After 6.5 seconds of silence, a hosted seat is considered disconnected. A disconnected player has 20 seconds to reconnect. Explicitly leaving releases the seat immediately. The last leave deletes the room. Idle rows expire after 30 minutes and are cleaned up on room creation.
 
+## Gameplay checks
+
+- Run `node --test tests/spawns.test.js tests/bots.test.js` against a rebuilt map. Keep the same `world.json` in the Worker and the browser. Every opening and all subsequent zone and flag coordinates must use the same area index. Confirm Practice can open away from the court and try rematches with one and seven bots.
+- Run `npm run bench:arena` to check eight clients under injected latency and jitter. Compare sent trigger taps with accepted shots. The benchmark excludes graphics and the public network.
+- Check a burst, a shotgun hit, aiming and a reload in both cameras. Test the sights, returning from behind cover and moving down steps. Confirm fresh controls work after respawn and a delayed shot from the preceding life cannot fire.
+
 ## Live release checks
 
-- Cut over new requests together. Keep the previous format readable while any rooms use it. If you roll back a release, retain the current journal reader until all rooms using its newer format have expired.
+- Version 3 of the entry protocol requires a client with campus-wide starts and supplies. Older tabs get a refresh prompt on entry. Existing hosted rooms retain their map placements and journal codec until they close. The database row prefix stays at `v2/` so open streams can finish. For a rollback, keep a Worker that understands the new positions until all new-format rooms have closed or expired.
 - Create a two-seat room, follow the link from a second session and verify a third entrant gets a full-room message. Check both players can ready up, move, fire, respawn and see the same score. Play to the end, vote for a rematch and leave.
 - Repeat with eight guests in a team mode. Check that the ninth guest cannot join. Refresh an active tab and verify its seat and score survive. Inspect the scoreboard for the graphics path, frame rate, latency and received updates per second.
 - In a three-person team room, mark with Z. Check the other team cannot see it and the mark expires. Throw with T and verify the same explosion appears for all three players. Confirm an ammo case refills magazines and leaves the grenade count unchanged.

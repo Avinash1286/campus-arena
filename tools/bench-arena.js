@@ -11,6 +11,7 @@
 const {DatabaseSync}=require('node:sqlite');
 const vm=require('node:vm'),fs=require('node:fs'),path=require('node:path');
 const assert=require('node:assert/strict');
+const wire=require('../src/arena/wire');
 const world=require('../dist/arena/world.json'),prediction=require('../src/arena/predict');
 const root=path.join(__dirname,'..');
 const source=file=>fs.readFileSync(path.join(root,file),'utf8');
@@ -101,7 +102,7 @@ async function experiment({delay=100,jitter=22,clients=[],players=clients.length
         client.onState?.(message,now-matchAt);
       }
     };
-    net.open({type:'enter',create:index===0,version:2,capacity:players,name:'Player '+index,code});
+    net.open({type:'enter',create:index===0,version:wire.VERSION,capacity:players,name:'Player '+index,code});
   }
   const ms=1000/60;
   function tick() {

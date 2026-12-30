@@ -10,7 +10,7 @@ An independent game project built on the full [Thapathali Campus Passport](https
 4. Choose your starting gun with **Loadout**. Everyone selects **Ready up**. At least two players are required. The three-second countdown starts as soon as everyone in the room is ready, even if there are spare seats.
 5. Vote for **Rematch** at the results screen to play again. New guests can join between rounds.
 
-To learn the controls, choose **Practice**. Pick one to seven bots and a difficulty. After loading the map the match runs on your device.
+To learn the controls, choose **Practice**. Pick one to seven bots and a difficulty. Practice runs on your device after loading the map. It uses the same starting areas, objectives and respawn rules as multiplayer. You can warm up before joining a friend and return to your pending invitation.
 
 ### Free roam and fullscreen
 
@@ -22,7 +22,7 @@ Use the fullscreen icon beside the sound control on the home screen or in a lobb
 
 ### Match rules
 
-Rounds open on different lanes around the basketball court. The full campus is open for play. The first player or team to reach the goal wins. Otherwise the higher score after three minutes wins, with a draw on equal scores. Team modes split players between Lime and Ember and disable friendly fire.
+A round can open anywhere from the main gate to the court or the streets between buildings. The map stays open, and the objectives and supply cases move to the new area on rematch. The first player or team to reach the goal wins. Otherwise the higher score after three minutes wins, with a draw on equal scores. Team modes split players between Lime and Ember and disable friendly fire.
 
 | Mode | Goal | How to score |
 | --- | ---: | --- |
@@ -33,7 +33,7 @@ Rounds open on different lanes around the basketball court. The full campus is o
 | Badge rush | 10 | Collect opposing badges. Recover friendly badges to deny points |
 | Flag run | 3 | Bring the enemy flag back while your flag is home |
 
-Each player starts with 100 shield. Weapon, range and hit location affect damage. A tag sends you back to a new location after three seconds. The game favors cover, space between players and routes away from recent deaths. Your two seconds of protection end early when you fire, throw a grenade or take the other team's flag.
+Each player starts with 100 shield. Weapon, range and hit location affect damage. The number next to the crosshair shows confirmed damage. Quick hits on the same opponent add up, and amber marks a critical hit. A tag sends you to a new location after three seconds. The game looks for a clear exit near the fight and checks cover, enemy movement, recent deaths, pickups and predicted grenade blasts. Your two seconds of protection end early when you fire, throw a grenade or take the other team's flag.
 
 - Each life starts with one grenade. The fuse lasts 2.2 seconds, including bounces. Walls shield players from the blast. Your own grenade can hurt you.
 - Walk over a teal case to recover up to 40 shield or an amber case to fill all six magazines. Cases are shared. A used case reappears in 22 seconds.
@@ -96,7 +96,7 @@ npm start
 On Windows use `py -3.11 -m venv .venv` and `.venv\Scripts\python.exe -m pip install -r requirements.txt` for the first two steps. The npm scripts use that local interpreter automatically.
 
 - `npm run build` regenerates the model, movement data, offline walk, Passport files and launcher. Allow a few minutes.
-- `npm run build:arena` regenerates the menu, multiplayer client, collision data and binary mesh from the existing model.
+- `npm run build:arena` regenerates the menu, multiplayer client, collision data, navigation grid, starting areas and binary mesh from the existing model.
 - `npm run build -- walk game` refreshes both existing modes after a UI or rendering change.
 - `npm test` checks the tracked files, server, generated menu, attribution, walking rules, duel simulation, WebSockets and the hosted room protocol. Run `npm run test:game` and `npm run test:walk` for additional browser suites on a machine with a GPU.
 - `npm run test:arena:browser` checks desktop, touch, invite links, reconnects, eight browser guests and the sound bank. Use a local Chromium executable. Set `CHROMIUM` to its path if needed.

@@ -4,7 +4,7 @@
 // matches, but exploration has no match clock, weapons or network history.
 const ArenaRoam=(()=>{
   const motion=typeof module!=='undefined' ? require('./movement.js') : ArenaMotion;
-  const {mix,stepMove,direction,pointAt,trace,clamp}=motion;
+  const {mix,stepMove,direction,pointAt,cameraLimit,clamp}=motion;
   function create(world,walker) {
     // Just inside the main gate, with a clear stretch of road ahead and
     // space for the camera between the player and the entrance.
@@ -33,7 +33,7 @@ const ArenaRoam=(()=>{
     // low walls, tree trunks and the underside of the basketball hoops.
     const pitch=clamp(me.pitch,-1.2,.95);
     const ray=direction(me.yaw+Math.PI,.12-pitch);
-    const distance=clamp(trace(walker,world,me,ray,27,1.1)-.65,0,26);
+    const distance=cameraLimit(walker,world,me,ray,26);
     return {...me,...pointAt(me,ray,distance),pitch,distance};
   }
   return {create,camera};

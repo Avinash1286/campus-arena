@@ -54,6 +54,7 @@ const ArenaWire=(()=>{
     while (n && events[n-1][0]>cursor) n--;
     return {...packet,match:{...packet.match,events:events.slice(n)}};
   }
-  return {pack,expand,since};
+  // Entry version 3 requires support for the per-round campus area.
+  return {VERSION:3,pack,expand,since};
 })();
 if(typeof module!=='undefined') module.exports=ArenaWire;

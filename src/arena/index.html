@@ -19,6 +19,7 @@
   <script defer src="core.js"></script>
   <script defer src="movement.js"></script>
   <script defer src="rules.js"></script>
+  <script defer src="navigation.js"></script>
   <script defer src="spawns.js"></script>
   <script defer src="simulation.js"></script>
   <script defer src="predict.js"></script>
@@ -194,7 +195,7 @@
     </div>
     <div class="matchHelp">
       <p id="modeGuide"></p>
-      <p>The highest score after three minutes wins. You respawn after 3 seconds with a 2-second shield that drops when you fire or throw a grenade.</p>
+      <p>The highest score after three minutes wins. Respawn takes 3 seconds. You get 2 seconds of protection unless you fire, throw a grenade or steal a flag.</p>
       <div class="touchHelp">
         <p>Move with the left pad. Push to the edge to sprint, then tap the down arrow to slide. Drag on the right to look around.</p>
         <p>Hold Fire and drag to follow a target. Tap the crosshair button beside Fire to aim. Tap ammo to reload. Tap the arrows to switch guns or hold them to choose one.</p>
@@ -211,6 +212,7 @@
       </div>
       <p class="pointerHelp">Click the game to capture your mouse. Sprint and crouch to slide. Hold Tab to see scores, frame rate and connection quality.</p>
       <p>You get one grenade per life. It bounces and bursts after 2.2 seconds. Keep clear of your own blast. Team pings last 6 seconds.</p>
+      <p>Watch the radar for nearby shots. The number by your crosshair totals recent damage to one opponent. Amber means a critical hit.</p>
       <p>Walk over teal cases for up to 40 shield or amber cases to refill your magazines. Cases return in 22 seconds.</p>
     </div>
     <p>3D uses the full campus. Native draws at your display resolution. Lite is designed for slower devices.</p>
@@ -246,6 +248,7 @@
     <div id="objective" hidden></div>
     <div id="feed"></div>
     <div id="cross"><div id="hit"></div></div>
+    <div id="damage" aria-hidden="true"></div>
     <div id="wedge"></div>
     <div id="banner" role="status"></div>
     <div id="hint"></div>

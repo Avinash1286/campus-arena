@@ -4,7 +4,7 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {createDuel,WEAPONS,layout,closest,sight,shotRay}=require('../server/duel');
 const motion=require('../src/arena/movement');
-const {stepMove,GRAVITY,METERS_PER_UNIT,TICK_RATE:hz,feet,contact}=motion;
+const {stepMove,GRAVITY,METERS_PER_UNIT,TICK_RATE:hz,feet,contact,resolveContacts}=motion;
 const flat={radius:2.5,eye:10,boxes:[],discs:[],floors:[],
   places:[{name:'Basketball court',anchor:[0,0,0]}]};
 const close=(a,b,tol=1e-7)=>assert.ok(Math.abs(a-b)<tol,a+' vs '+b);
@@ -44,6 +44,27 @@ test('traction, braking and slide friction bound motion without instant reversal
   assert.equal(p.slide,0);
 });
 
+test('walking or sprinting down both campus stair flights keeps traction, a taller bank still drops',()=>{
+  const campus=require('../dist/arena/world.json'),{walker}=layout(campus);
+  const start=createDuel(flat).peek()[0];
+  for(const sprint of [false,true]) {
+    let p={...start,x:437.408,z:413.283,y:26+campus.eye},drops=0;
+    for(let tick=0;tick<100;tick++) {
+      const q=stepMove(walker,campus,p,{forward:1,yaw:Math.PI+Math.PI/90,sprint});
+      if(q.y<p.y-.01)drops++;
+      assert.ok(q.grounded && !q.vy,'lost traction on a step');
+      close(feet(q,campus),walker.floor([q.x,q.z]));
+      p=q;
+    }
+    assert.equal(drops,14);
+    close(feet(p,campus),2.4);
+  }
+  const bank={...start,x:820,z:710.5,vx:46,y:campus.eye+.7};
+  const falling=stepMove(walker,campus,bank,{forward:1,sprint:true,yaw:Math.PI/2});
+  close(walker.floor([falling.x,falling.z]),-1.25);
+  assert.ok(!falling.grounded && falling.vy<0);
+});
+
 test('body contact removes closing speed, preserves tangential momentum and cannot push through walls',()=>{
   const {walker}=layout(flat);
   const [a,b]=createDuel(flat).peek();
@@ -60,6 +81,42 @@ test('body contact removes closing speed, preserves tangential momentum and cann
   close(b.x-a.x,3.58);
   a.respawn=25;
   assert.equal(contact(walker,flat,a,b),false);
+});
+
+test('opposing runners and a crowd against a thin wall stay separated without gaining energy',()=>{
+  const wall={...flat,boxes:[[2.51,0,.01,75,1,0]],cover:[30]};
+  const speedSq=p=>p.vx**2+p.vz**2,energy=ps=>ps.reduce((s,p)=>s+speedSq(p),0);
+  for(const n of [2,3,4,5,6,7,8]) for(const world of [flat,wall]) for(const reverse of [false,true]) {
+    const {walker}=layout(world),stop=world===wall;
+    const dir=i=>stop?1:Math.sign((n-1)/2-i);
+    let ps=Array.from({length:n},(_,i)=>({x:(i-n+1)*3.58,z:0,y:10.7,
+      vx:46*dir(i),vz:0,vy:0,yaw:0,pitch:0,grounded:true,crouch:0}));
+    for(let t=0;t<18;t++) {
+      ps=ps.map((p,i)=>stepMove(walker,world,p,{forward:Math.abs(dir(i)),yaw:dir(i)*Math.PI/2,sprint:true}));
+      const before=energy(ps);
+      resolveContacts(walker,world,reverse?ps.slice().reverse():ps);
+      assert.ok(energy(ps)<=before+1e-7,'contacts added kinetic energy');
+      for(const [i,p] of ps.entries()) {
+        if(stop)assert.ok(p.x<=1e-7,'pushed through a wall');
+        if(i)assert.ok(p.x-ps[i-1].x>=3.5779,'overlap in '+n+'-player group');
+      }
+    }
+  }
+});
+
+test('the match resolves an eight-way contact and leaves unavailable or vertically separate seats alone',()=>{
+  const roster=Array.from({length:8},(_,i)=>i);
+  const game=createDuel(flat,null,roster);
+  game.peek().forEach((p,i)=>Object.assign(p,{x:i*3.58,z:0,vx:i<4?46:-46}));
+  game.step(roster.map(i=>({forward:1,sprint:true,yaw:i<4?Math.PI/2:-Math.PI/2})));
+  const ps=game.peek();
+  for(let i=1;i<8;i++)assert.ok(ps[i].x-ps[i-1].x>3.5779);
+  const a={...ps[0],x:0,z:0},b={...a,x:3};
+  const others=[null,{...a,away:true},{...a,respawn:1},{...a,y:35}];
+  const previous=structuredClone(others);
+  resolveContacts(layout(flat).walker,flat,[a,...others,b]);
+  assert.deepEqual(others,previous);
+  close(b.x-a.x,3.58);
 });
 
 test('a stationary player pushed off a low fence on rejoin falls in prediction and on the server',()=>{
@@ -88,6 +145,19 @@ test('a stationary player pushed off a low fence on rejoin falls in prediction a
   assert.ok(local.grounded && game.peek()[0].grounded);
   close(feet(local,world),walker.floor([local.x,local.z]));
   close(feet(game.peek()[1],world),4.15);
+});
+
+test('a hedge below the eye ray cannot hide the upper body behind the camera',()=>{
+  const world=require('../dist/arena/world.json'),{walker}=layout(world);
+  const me=createDuel(world,null,[0,1],'solo',[],157).peek()[0];
+  const eye=motion.camera(walker,world,me,true);
+  assert.ok(eye.distance>6 && eye.distance<11);
+  const torso={...me,y:me.y-3.4},axis=[eye.x-me.x,eye.y-torso.y,eye.z-me.z];
+  const span=Math.hypot(...axis);
+  close(motion.trace(walker,world,torso,axis.map(v=>v/span),span,.6),span);
+  const mid=motion.camera(walker,world,me,true,.36);
+  close(mid.distance,eye.distance/2);
+  close(motion.camera(walker,world,me,true,1).distance,0);
 });
 
 test('optics ease along the collision-limited shoulder path to the eye and back',()=>{

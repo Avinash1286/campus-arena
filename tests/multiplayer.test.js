@@ -50,7 +50,7 @@ async function enter(options, socketOptions) {
   const state = (phase, filter = () => true) =>
     next(m => m.type === 'state' && m.phase === phase && filter(m));
   await once(socket, 'open');
-  send({type: 'enter', version: 2, ...options});
+  send({type: 'enter', version: wire.VERSION, ...options});
   return {socket, closed, send, state, next, first: await next(() => true)};
 }
 
@@ -105,7 +105,7 @@ test('friends join by invite, score, reconnect after a pause and leave', async t
   const active = await host.state('play');
   assert.equal(active.round, start.round);
   let seq = 0;
-  const fire = setInterval(() => host.send({...pulse, round: active.round, seq: ++seq}), 50);
+  const fire = setInterval(() => host.send({...pulse, yaw: active.match.players[0].yaw, round: active.round, seq: ++seq}), 50);
   try {
     const scored = s => s.match.players[0].score === 1;
     const a = await host.state('play', scored), b = await friend.state('play', scored);
@@ -155,7 +155,7 @@ test('a rematch needs both players and starts with fresh scores and input sequen
   const first = state.round;
   for (let i = 0; i < 180 * TICK_RATE; i++) {
     const now = 3000 + i * 1000 / TICK_RATE;
-    if (i > 0 && i <= 20) room.command(0, {...pulse, round: first, seq: i}, now);
+    if (i > 0 && i <= 20) room.command(0, {...pulse, yaw: state.match.players[0].yaw, round: first, seq: i}, now);
     room.advance(now);
   }
   assert.equal(state.phase, 'end');

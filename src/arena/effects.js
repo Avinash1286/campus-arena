@@ -1,79 +1,200 @@
 'use strict';
 
+// One exposure curve per weapon, shared by the light cast on the world,
+// first- and third-person flashes and the software renderer.
+const ArenaFire=(()=>{
+  const profiles=[
+    {ms:58,radius:1.44,light:1.19,impact:1},   // Kestrel
+    {ms:39,radius:1.02,light:.86,impact:.75},  // Swift
+    {ms:86,radius:2.02,light:2.1,impact:.8},   // Breaker, per pellet
+    {ms:79,radius:1.86,light:1.91,impact:1.6}, // Lynx
+    {ms:47,radius:.84,light:.77,impact:.94},   // Finch
+    {ms:62,radius:1.58,light:1.42,impact:1.13} // Bison
+  ];
+  function flash(gun,age,frameMs=0) {
+    const ms=profiles[gun].ms,t=age/ms;
+    if(!(t>=0 && t<1))return 0;
+    const level=(1-t)*(1-.59*t);
+    if(frameMs<=0)return level;
+    // Average (1-t)(1-.59t) over this frame's exposure, including the
+    // dark part after the pulse ends. A 15 Hz Swift burst then carries
+    // the same light per second as a 144 Hz burst.
+    const span=frameMs/ms,x=Math.min(1-t,span);
+    return (level+(.59*t-.795)*x+(.59/3)*x*x)*x/span;
+  }
+  // A streak is the last part of a confirmed flight. Anchor it to the
+  // sampled shot, never to the shooter's current (possibly turning) pose.
+  function streak(trail,now) {
+    const age=now-trail.when;
+    if(age<0 || age>=84)return;
+    const {from,to}=trail;
+    const dx=from.x-to.x,dy=from.y-to.y,dz=from.z-to.z;
+    const distance=Math.hypot(dx,dy,dz);
+    if(distance<4)return;
+    const power=profiles[trail.gun??from.weapon??0].impact;
+    const k=1-age/84;
+    const t=Math.min(1-3/distance,(48+28*power)/distance)*k;
+    // Stop at the contact. A very close shot should not extend the
+    // visible segment backwards into the viewing camera.
+    const side=Math.min(.48,distance*.012)*t,yaw=from.yaw||0;
+    return {x:to.x+t*dx+side*Math.cos(yaw),
+      y:to.y+t*dy-.72*t,z:to.z+t*dz+side*Math.sin(yaw),
+      power,k,alpha:k*.54*(trail.gun===2?.59:1)};
+  }
+  return {profiles,flash,streak};
+})();
+
 // Visual debris never enters the authoritative game. Brass and chips use the
 // same scale, gravity, walkable surfaces and cover as the projectile solver.
 function createDebris(walker,world,sound) {
-  const {GRAVITY,direction,trace}=ArenaMotion;
-  let list=[],lastDrop=0;
+  const {GRAVITY,direction,trace,pointAt}=ArenaMotion;
+  const list=[],shots=[],pending=[];
+  let lastDrop=0;
   function add(p) {
-    if (list.length>150) list.shift();
+    if(list.length>=150)list.shift();
     list.push(p);
   }
+  // Keep a bounded history of shot origins. Several shots can be in
+  // flight while a player sprints, turns or equips a different weapon.
+  function origin(slot,shot) {
+    const sample=shots[slot]?.[shot%16];
+    return sample?.shot===shot ? sample : null;
+  }
   function brass(p,slot,i,now) {
-    const local=slot===i;
+    const source={shot:p.shots,weapon:p.weapon,x:p.x,y:p.y,z:p.z,yaw:p.yaw,pitch:p.pitch,
+      vx:p.vx,vy:p.vy,vz:p.vz};
+    const history=shots[slot] ||= [];
+    history[p.shots%16]=source;
+    // Keep ballistic origins at trigger time but release the spent case
+    // from the current weapon position when its action actually cycles.
+    const delay=p.weapon===2?282:p.weapon===3?190:24;
+    if(pending.length>=32)pending.shift();
+    pending.push({source,slot,local:slot===i,when:now+delay});
+  }
+  function eject(p,local,when) {
     const s=Math.sin(p.yaw),c=Math.cos(p.yaw);
     const reach=local?2.39:2,side=local?1.12:.81;
     const vel=7.6+Math.random()*3.7;
-    const delay=p.weapon===2?282:p.weapon===3?190:24;
     const [nx,ny,nz]=direction(p.yaw,p.pitch);
-    const x=p.x+nx*reach+c*side,z=p.z+nz*reach+s*side,y=p.y+ny*reach-.884;
-    const xz=Math.hypot(x-p.x,z-p.z);
-    if(trace(walker,world,p,[(x-p.x)/xz,0,(z-p.z)/xz],xz)<xz-.04) return;
-    add({kind:p.weapon===2?'shell':'case',x,y,z,
+    const dx=nx*reach+c*side,dy=ny*reach-.884,dz=nz*reach+s*side;
+    const dist=Math.hypot(dx,dy,dz);
+    if(trace(walker,world,p,[dx/dist,dy/dist,dz/dist],dist,.056)<dist)return;
+    add({kind:p.weapon===2?'shell':'case',x:p.x+dx,y:p.y+dy,z:p.z+dz,
       vx:vel*c-2.5*s+p.vx,vy:5.7+Math.random()*3+p.vy,vz:vel*s+2.5*c+p.vz,
-      spin:27+Math.random()*13,angle:p.yaw,when:now+delay,life:1.71,local,bounces:0});
+      spin:27+Math.random()*13,angle:p.yaw,when,life:1.71,local,bounces:0});
   }
-  function impact(pos,source,hit,now) {
-    const count=hit?8:6;
-    const x=source.x-pos.x,y=source.y-pos.y,z=source.z-pos.z;
-    const d=Math.max(.1,Math.hypot(x,y,z));
+  // The packet rounds contact coordinates to 1/16 of a plan unit. Probe a
+  // short segment ending just past the contact to recover the actual plane.
+  // An uncertain contact can throw chips, but must not leave a floating mark.
+  function surface(pos,incoming) {
+    const face={},start=pointAt(pos,incoming,-.68);
+    const d=trace(walker,world,start,incoming,1.36,0,face);
+    if(Math.abs(d-.68)>.31)return;
+    const point=pointAt(start,incoming,d);
+    const normal=ArenaGame.surfaceNormal(point,face.block,0);
+    const incidence=-(normal[0]*incoming[0]+normal[1]*incoming[1]+normal[2]*incoming[2]);
+    if(incidence<.02)return;
+    const shape=face.block?.shape;
+    const soft=normal[1]===1 && world.lawns?.some(lawn=>Math.abs(lawn.top-point.y)<.001);
+    const thin=!!shape && (shape.length===3 ? shape[2]<1.2 : Math.min(shape[2],shape[3])<.66);
+    return {point,normal,soft,thin};
+  }
+  function impact(pos,source,hit,now,gun=source.weapon,critical=false) {
+    const power=ArenaFire.profiles[gun??0].impact;
+    const x=pos.x-source.x,y=pos.y-source.y,z=pos.z-source.z;
+    const d=Math.hypot(x,y,z);
+    if(!d)return;
+    const incoming=[x/d,y/d,z/d],face=hit?null:surface(pos,incoming);
+    const normal=face?.normal || incoming.map(n=>-n);
+    const [nx,ny,nz]=normal;
+    const start=pointAt(face?.point||pos,normal,.087);
+    // Reflect the tangential component into the outgoing spray. Cast each
+    // chip into the exposed hemisphere instead of spraying through walls.
+    const dot=x/d*nx+y/d*ny+z/d*nz;
+    const speed=hit?0:8*power;
+    const count=hit?critical?10:7:gun===2?4:6;
+    const lift=hit?0:Math.max(0,1-Math.abs(ny))*3;
+    // A chip only travels a few units. Solve the fall to its local plane
+    // once, instead of querying terrain polygons per chip on every frame.
+    const floor=face?.normal[1]===1 ? face.point.y : walker.floor([start.x,start.z]);
+    const drop=2*GRAVITY*Math.max(0,start.y-floor);
     for(let k=0;k<count;k++) {
-      const speed=3+Math.random()*9;
-      const r=Math.random()*Math.PI*2,thrust=4+Math.random()*7;
-      add({kind:hit?'tag':k%3?'spark':'chip',
-        x:pos.x+x*.126/d,y:pos.y+y*.126/d,z:pos.z+z*.126/d,
-        vx:x*thrust/d+Math.sin(r)*speed,vy:y*thrust/d+Math.random()*12-2,vz:z*thrust/d+Math.cos(r)*speed,
-        spin:19+Math.random()*14,angle:r,when:now,life:.115+Math.random()*.316,bounces:0});
+      const r=Math.random()*Math.PI*2,spread=3+Math.random()*8;
+      let vx=Math.sin(r)*spread,vy=(Math.random()-.5)*15+lift,vz=Math.cos(r)*spread;
+      const thrust=(3+Math.random()*7)*power-(vx*nx+vy*ny+vz*nz);
+      vx+=nx*thrust+speed*(x/d-nx*dot);
+      vy+=ny*thrust+speed*(y/d-ny*dot);
+      vz+=nz*thrust+speed*(z/d-nz*dot);
+      const kind=hit?(critical?'critical':'tag'):face?.soft?'soil':face?.thin || k%3===0?'spark':'chip';
+      const fade=(hit?.1:.14)+Math.random()*(hit?.117:.16);
+      const life=Math.min(fade,(vy+Math.sqrt(vy*vy+drop))/GRAVITY);
+      if(life>0)add({kind,x:start.x,y:start.y,z:start.z,vx,vy,vz,spin:19+Math.random()*14,
+        angle:r,when:now,life});
     }
-    if (!hit) add({kind:'dust',x:pos.x+.26*x/d,y:pos.y+.26*y/d,z:pos.z+.26*z/d,
-      vx:x/d,vy:1.229,vz:z/d,spin:.47,angle:.318,when:now,life:.6});
+    if(hit)return;
+    add({kind:'dust',...start,vx:nx*1.4,vy:ny*1.4+.98,vz:nz*1.4,
+      spin:.47,angle:.318,when:now,life:gun===2?.27:.44,power,soft:face?.soft});
+    if(face && !face.soft && !face.thin) {
+      add({kind:'mark',...pointAt(face.point,normal,.045),normal,power,settled:true,when:now,life:2.4});
+    }
   }
-  function update(now,dt) {
+  // Sweep the full 3D path. Consume only the time up to each bounce,
+  // so a slower display does not pause the case at walls and ledges.
+  const face={},ray=[0,0,0];
+  function stepCase(b,remaining,now) {
+    for(let i=0;i<3 && remaining>.00001;i++) {
+      const mid=b.vy-.5*GRAVITY*remaining;
+      const speed=Math.hypot(b.vx,mid,b.vz);
+      if(speed<.00001)break;
+      ray[0]=b.vx/speed;ray[1]=mid/speed;ray[2]=b.vz/speed;
+      const full=speed*remaining,d=trace(walker,world,b,ray,full,.055,face);
+      const t=d/speed;
+      b.x+=ray[0]*d;b.y+=ray[1]*d;b.z+=ray[2]*d;
+      b.vy-=GRAVITY*t;b.angle+=b.spin*t;
+      if(d>=full)break;
+      remaining-=t;
+      const [nx,ny,nz]=ArenaGame.surfaceNormal(b,face.block,.055);
+      const inward=-(b.vx*nx+b.vy*ny+b.vz*nz);
+      b.x+=nx*.003;b.y+=ny*.003;b.z+=nz*.003;
+      if(inward<=0)continue;
+      if(b.local && !b.bounces && now-lastDrop>146) {
+        sound.play('case',.062+Math.min(.053,inward*.0015),.74+Math.random()*.45,b);
+        lastDrop=now;
+      }
+      // Preserve 62% of tangential speed and 34% along the normal.
+      const impulse=.96*inward;
+      b.vx=b.vx*.62+nx*impulse;b.vy=b.vy*.62+ny*impulse;b.vz=b.vz*.62+nz*impulse;
+      b.spin*=.55;b.bounces++;
+      if(ny>.75 && (inward<2.4 || b.bounces>=4)){b.settled=true;break;}
+    }
+  }
+  function update(now,dt,players) {
     const t=Math.min(.08333,dt*.001);
     let n=0;
+    for(const event of pending) {
+      const {source,slot,when}=event;
+      if(when>now) {pending[n++]=event;continue;}
+      const p=players?players[slot]:source;
+      if(!p || p.away || p.respawn || p.weapon!==source.weapon || p.equip)continue;
+      eject(p,event.local,when);
+    }
+    pending.length=n;
+    n=0;
     for(const b of list) {
       const age=(now-b.when)*.001;
-      if (age>b.life) continue;
+      if(age>b.life)continue;
       list[n++]=b;b.age=age;
-      if (age<=0 || b.settled) continue;
-      const brass=b.kind==='case'||b.kind==='shell';
-      const step=Math.min(t,age),g=b.kind==='dust'?0:GRAVITY;
-      let dx=b.vx*step,dz=b.vz*step;
-      const len=Math.hypot(dx,dz);
-      if (brass && len>.002 && trace(walker,world,b,[dx/len,0,dz/len],len+.056)<len+.051) {
-        b.vx*=-.37;b.vz*=-.37;
-        dx*=0;dz*=0;
-      }
-      b.x+=dx;b.z+=dz;b.angle+=step*b.spin;
-      b.y+=b.vy*step-g*step*step*.5;
-      b.vy-=g*step;
-      const floor=brass?walker.floor([b.x,b.z])+.055:.74;
-      if(b.y<floor && b.vy<0) {
-        const speed=-b.vy;
-        if(brass && b.local && !b.bounces && now-lastDrop>146) {
-          sound.play('case',.062+Math.min(.053,speed*.0015),.74+Math.random()*.45,b);
-          lastDrop=now;
-        }
-        b.bounces++;
-        b.y=floor;b.vy=speed*.34;
-        b.vx*=.57;b.vz*=.57;b.spin*=.55;
-        if (speed<2.4 || b.bounces>=4) b.settled=true;
-      }
+      if(age<=0 || b.settled)continue;
+      const step=Math.min(t,age);
+      if(b.kind==='case'||b.kind==='shell') {stepCase(b,step,now);continue;}
+      const g=b.kind==='dust'?0:GRAVITY;
+      b.x+=b.vx*step;b.y+=(b.vy-.5*g*step)*step;b.z+=b.vz*step;
+      b.vy-=g*step;b.angle+=step*b.spin;
     }
     list.length=n;
     return list;
   }
-  return {brass,impact,update};
+  return {brass,origin,impact,update};
 }
 
 // Both renderers use the same floor-relative hard cases. Construct the
@@ -225,7 +346,7 @@ const ArenaTrophies=(()=>{
     let base=[0,0,0],height=9.69,width=4.95,drop=3.32,tilt=0,head=.12;
     if(held) {
       const id=item.carrier,p=person;
-      const spine=ArenaPose.character(p,fx,id).body[1];
+      const spine=(fx.poses?.[id]||ArenaPose.character(p,fx,id)).body[1];
       const root=ModelSpace.point(spine,[-.671,1.88,-1.086]);
       base=[root[0]-p.x,root[1]-p.y,root[2]-p.z];
       height=5.27;width=2.83;drop=1.68;tilt=.104;
@@ -325,7 +446,7 @@ function eachEffectMesh(fx,visit) {
 // The depth test stays active. A muzzle behind a wall cannot light up a
 // player's reticle on the other side.
 function createEffects(gl,{program,resource,view}) {
-  const {add,sub,scale,unit,cross,mix,dot}=ModelSpace;
+  const {add,sub,scale,unit,cross,mix}=ModelSpace;
   const shader=program(view+`
     layout(location=0) in vec3 position;
     layout(location=1) in vec4 tint;
@@ -346,7 +467,18 @@ function createEffects(gl,{program,resource,view}) {
       float r=length(q);
       float a=color.a;
       vec3 rgb=color.rgb;
-      if(field.z>1.5){
+      if(field.z>3.5){
+        // A small bevel and dark centre sit flat on the struck plane.
+        float edge=r+.055*sin(q.x*19.)*sin(q.y*17.);
+        rgb=mix(rgb,vec3(.89,.83,.72),smoothstep(.39,.71,edge));
+        a*=1.-smoothstep(.52,.98,edge);
+      } else if(field.z>2.5){
+        // Hot core, uneven lobes and a rapidly fading amber fringe.
+        float lobe=.5+.5*cos(6.*atan(q.y,q.x+.00001)+r*3.);
+        float flare=r*(1.55-.59*lobe*lobe);
+        rgb=mix(color.rgb,vec3(1.,1.,.86),1.-smoothstep(.11,.68,flare));
+        a*=1.-smoothstep(.04,1.,flare);
+      } else if(field.z>1.5){
         float rays=pow(abs(sin(5.*atan(q.y,q.x)+r*.847)),5.);
         float glow=exp(-r*r*7.)*.76;
         float light=(1.-smoothstep(.0,.92,r))*(.19+rays*.86);
@@ -370,7 +502,8 @@ function createEffects(gl,{program,resource,view}) {
   const UV=[[-1,-1],[1,-1],[1,1],[-1,-1],[1,1],[-1,1]];
   let cursor=0,eye,right,up,camera;
   function quad(p,a,b,c,alpha,shape=0) {
-    if (cursor+60>packed.length || alpha<.001) return;
+    if(alpha<.001)return;
+    if(cursor+60>packed.length)flush(camera);
     for(const [u,v] of UV) {
       for(let j=0;j<3;j++) packed[cursor++]=p[j]+a[j]*u+b[j]*v;
       packed[cursor++]=c[0];packed[cursor++]=c[1];packed[cursor++]=c[2];
@@ -384,10 +517,23 @@ function createEffects(gl,{program,resource,view}) {
     const dir=sub(to,from),side=unit(cross(dir,sub(eye,from)));
     quad(mix(from,to,.5),scale(dir,.5),scale(side,r),c,a);
   }
-  function flash(p,k,factor=1) {
-    if (k<=0) return;
-    circle(p,factor*(.46+.97*k),[1,.48,.135],k,2);
-    circle(p,factor*(.093+.214*k),[1,1,.84],k);
+  function flash(p,k,player,first=false) {
+    if(k<=0 || player.equip || player.respawn)return;
+    const slot=player.weapon,aim=first?player.ads:0;
+    // Keep the sight picture clear. The lens coating carries the flash
+    // while aiming with glass, iron sights get only a dim peripheral puff.
+    const energy=k*(1-.82*aim);
+    const angle=(player.shots||0)*2.39996+slot;
+    const r=ArenaFire.profiles[slot].radius*(.59+.41*k)*(first?.72*(1-.47*aim):1);
+    const a=add(scale(right,r*Math.cos(angle)),scale(up,r*Math.sin(angle)));
+    const b=add(scale(up,r*Math.cos(angle)),scale(right,-r*Math.sin(angle)));
+    circle(p,r*1.22,[1,.45,.12],.24*energy);
+    quad(p,a,b,[1,.37,.05],energy,3);
+    circle(p,r*.21,[1,1,.82],energy);
+    if(!first) {
+      const axis=ArenaMotion.direction(player.yaw,player.pitch);
+      edge(p,add(p,scale(axis,1.43*r)),r*.24,[1,.73,.28],energy*.83);
+    }
   }
   function start(v) {
     cursor=0;camera=v;eye=v.eye;right=v.basis.slice(0,3);up=v.basis.slice(3,6);
@@ -431,8 +577,8 @@ function createEffects(gl,{program,resource,view}) {
     });
     flush(view,true);
     for(const [i,tip] of tips.entries()) if (tip) {
-      const gap=fx.now-(fx.flashes[i]??-900);
-      flash(tip,1-gap/76,1.4);
+      const p=fx.actors[i],gap=fx.now-(fx.flashes[i]??-900);
+      if(gap<90)flash(tip,ArenaFire.flash(p.weapon,gap,fx.dt),p);
     }
     if(typeof ArenaOrdnance!=='undefined' && (fx.grenades?.length || fx.blasts?.length)) {
       ArenaOrdnance.lights(fx,eye,circle,edge);
@@ -451,41 +597,60 @@ function createEffects(gl,{program,resource,view}) {
         }
       }
     }
+    for(const trail of fx.trails) {
+      const head=ArenaFire.streak(trail,fx.now);
+      if(!head)continue;
+      const p=[trail.to.x,trail.to.y,trail.to.z];
+      const tint=!trail.hit?[1,.78,.35]:trail.critical?[1,.63,.18]:[.65,1,.37];
+      const aiming=trail.who===fx.id && !fx.third && fx.actors[fx.id]?.ads>.5;
+      if(!aiming) {
+        const length=Math.hypot(head.x-p[0],head.y-p[1],head.z-p[2]);
+        const width=(.032+.00049*length)*head.power;
+        edge([head.x,head.y,head.z],p,width,[1,.86,.55],head.alpha);
+      }
+      const toward=sub(eye,p),dist=Math.hypot(...toward);
+      if(dist<2.7)continue;
+      const size=Math.min(.071*dist/fx.zoom,head.power*(trail.hit?1.76:1.17));
+      circle(add(p,scale(toward,.088/dist)),size*(.52+.48*head.k),tint,.86*head.k,2);
+    }
     for(const b of fx.debris||[]) {
-      if(b.age<=0) continue;
+      if(b.age<=0)continue;
+      const dx=b.x-eye[0],dy=b.y-eye[1],dz=b.z-eye[2];
+      const depth=dx*basis[6]+dy*basis[7]+dz*basis[8];
+      if(depth<.45 || depth>235*fx.zoom ||
+         Math.abs(dx*basis[0]+dz*basis[2])*focal[0]>depth+2*focal[0] ||
+         Math.abs(dx*basis[3]+dy*basis[4]+dz*basis[5])*focal[1]>depth+2*focal[1])continue;
       const p=[b.x,b.y,b.z],k=1-b.age/b.life;
-      const dim=Math.max(1,Math.hypot(...sub(eye,p))*.023);
+      const dim=Math.max(1,depth*.021/fx.zoom);
       if (b.kind==='case'||b.kind==='shell') {
         const d=[Math.cos(b.angle)*.109,Math.sin(b.angle)*.117,.052];
         edge(sub(p,d),add(p,d),.044,b.kind==='case'?[.876,.647,.216]:[.711,.155,.08],Math.min(1,k*6));
         edge(add(p,scale(d,.57)),add(p,d),.051,[1,.83,.455],Math.min(1,k*6));
-      } else if (b.kind==='dust') {
-        circle(p,.25+b.age*3,[.71,.66,.56],.35*k);
+      } else if(b.kind==='mark') {
+        if(depth>120*fx.zoom || b.normal[0]*dx+b.normal[1]*dy+b.normal[2]*dz>0)continue;
+        const n=b.normal,r=.215*b.power;
+        const a=scale(unit(cross(Math.abs(n[1])>.98?right:ModelSpace.UP,n)),r);
+        quad(p,a,cross(n,a),[.078,.064,.052],.92*Math.min(1,4*k),4);
+      } else if(b.kind==='dust') {
+        if(depth<2.9)continue;
+        const r=Math.min(depth*.125/fx.zoom,(.3+b.age*4.8)*b.power);
+        circle(p,r,b.soft?[.46,.37,.18]:[.79,.74,.67],.39*k);
       } else {
-        const tint=b.kind==='tag'?[.332,.994,1]:b.kind==='chip'?[.619,.597,.513]:[1,.694,.236];
-        const back=sub(p,scale([b.vx,b.vy,b.vz],.024));
-        edge(back,p,.055*dim,tint,k);
-        circle(p,.12*dim,tint,k*.69);
+        const tint=b.kind==='tag'?[.65,1,.37]:b.kind==='critical'?[1,.63,.18]:
+          b.kind==='chip'?[.64,.61,.54]:b.kind==='soil'?[.36,.27,.13]:[1,.79,.31];
+        const back=sub(p,scale([b.vx,b.vy,b.vz],Math.min(.036,b.age)));
+        edge(back,p,.052*dim,tint,k);
+        if(!fx.low)circle(p,.108*dim,tint,k*.72);
       }
-    }
-    for(const trail of fx.trails) {
-      const t=(fx.now-trail.when)*.001;
-      if (t>.138) continue;
-      const p=[trail.to.x,trail.to.y,trail.to.z];
-      const h=trail.hit;
-      const start=tips[trail.who] || [trail.from.x,trail.from.y-.37,trail.from.z];
-      const dx=sub(p,start),distance=Math.hypot(...dx);
-      const front=mix(start,p,Math.min(.99,Math.max(.1,t*7)));
-      const tint=h?[.317,.984,1]:[1,.784,.341];
-      edge(front,p,Math.min(.085,.024+.00038*distance),tint,.57-t*4.2);
-      circle(add(p,scale(unit(sub(eye,p)),.088)),(h?1.5:.91)*(1-t*5),tint,.756-t*5,2);
     }
     flush(view);
   }
-  function muzzle(p,k,aspect,focal) {
-    if (!k) return;
+  function muzzle(p,k,aspect,focal,player,fx) {
+    if(!k || fx.optic)return;
+    const intensity=ArenaFire.flash(player.weapon,fx.now-fx.flashes[fx.id],fx.dt);
+    if(!intensity)return;
     const view={eye:[0,0,0],basis:[1,0,0,0,1,0,0,0,1],focal:focal||[1.415/Math.max(1,aspect),1.415*Math.min(1,aspect)]};
-    start(view);flash(add(p,[0,.025,.096]),k,.739);flush(view);
+    start(view);flash(add(p,[0,.025,.096]),intensity,player,true);flush(view);
   }
   return {draw,muzzle};
 }

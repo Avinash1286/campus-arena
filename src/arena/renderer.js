@@ -476,7 +476,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     }`);
   const bouncedPasses=[],pulsePasses=[],pulseData=new Float32Array(8);
   let illuminated=false;
-  function transientLights(cam,players,fx) {
+  function transientLights(cam,players,fx,poses) {
     // Pick the two strongest sources from this point of view. Costs nothing
     // in uniform uploads when there is no explosion or remote muzzle flash.
     let primary=0,secondary=0;
@@ -498,10 +498,18 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     }
     for (let i=0;i<players.length;i++) {
       const p=players[i],dt=fx.now-(fx.flashes[i]??-1000);
-      if (i===fx.id || !p || p.away || p.respawn || dt>=72)continue;
-      const len=4.5*Math.cos(p.pitch);
-      offer(p.x+len*Math.sin(p.yaw),p.y-.62+4.5*Math.sin(p.pitch),p.z-len*Math.cos(p.yaw),
-        28*(1-dt/72));
+      if(i===fx.id || !p || p.away || p.respawn || p.equip || dt>=90)continue;
+      const k=ArenaFire.flash(p.weapon,dt,fx.dt);
+      if(!k)continue;
+      const energy=28*k*ArenaFire.profiles[p.weapon].light;
+      const tip=poses[i]?.tip;
+      if(tip)offer(tip[0],tip[1],tip[2],energy);
+      else {
+        // Distant players outside the moving shadow map do not have a
+        // pose yet. Estimate their flash without solving an extra skeleton.
+        const reach=ArenaGear.designs[p.weapon].barrel+1.4,len=reach*Math.cos(p.pitch);
+        offer(p.x+len*Math.sin(p.yaw),p.y-.62+reach*Math.sin(p.pitch),p.z-len*Math.cos(p.yaw),energy);
+      }
     }
     if (!illuminated && !primary) return;
     for(const [p,where] of pulsePasses) {
@@ -702,7 +710,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
         steel+=vec3(.095,.132,.148)*smoothstep(1.025,1.037,r)*(.15+glint);
         image=mix(image,steel,smoothstep(.989,1.001,r));
         // Briefly catch the muzzle light on the coating.
-        image+=vec3(.31,.143,.042)*power*(.31+.47*edge);
+        image+=vec3(.34,.161,.051)*power*edge*(.29+.49*rim);
         image=mix(vec3(.032,.067,.084)+vec3(.061,.13,.174)*glint,image,coating);
         pixel=vec4(image,1.);
       }`);
@@ -777,19 +785,23 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     if (canvas.width!==W) canvas.width=W;
     if (canvas.height!==H) canvas.height=H;
     const cam=fx.view,eye=[cam.x,cam.y,cam.z],basis=frame(cam.yaw,cam.pitch);
-    transientLights(cam,players,fx);
     const snap=v=>Math.round(v*subsize/shadowSpan)*shadowSpan/subsize;
     const origin=[snap(cam.x+1.12*cam.y),snap(cam.z-.57*cam.y),1/shadowSpan];
     gl.bindFramebuffer(gl.FRAMEBUFFER,playerBuffer);
     gl.viewport(0,0,subsize,subsize);gl.clear(gl.DEPTH_BUFFER_BIT);
     gl.useProgram(moving.p);gl.uniform3fv(moving.at('nearSun'),origin);
     gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1.,1.);
-    actor.shadows(players,fx,moving,origin);
+    const poses=actor.shadows(players,fx,moving,origin);
+    fx.poses=poses;
     gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     gl.viewport(0,0,W,H);gl.clear(gl.DEPTH_BUFFER_BIT);
     const unitFocal=1.395*Math.max(.66,Math.min(1,w/h));
-    const flash=[me.x+basis[6]*4,me.y-.8+basis[7]*4,me.z+basis[8]*4,fx.fire];
+    transientLights(cam,players,fx,poses);
+    const tip=poses[fx.id]?.tip;
+    const pulse=fx.fire && !me.equip && tip ?
+      ArenaFire.flash(me.weapon,fx.now-fx.flashes[fx.id],fx.dt) : 0;
+    const flash=pulse?[...tip,pulse*ArenaFire.profiles[me.weapon].light]:[0,0,0,0];
     gl.useProgram(scene.p);
     let n=0;
     for (const p of players) if (p && !p.away && !p.respawn && n<8) {
@@ -826,7 +838,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
       pass(fx,power,power,true);
       gl.bindFramebuffer(gl.FRAMEBUFFER,null);
       gl.viewport(0,0,W,H);
-      showGlass(o,span,size/lensSize,w,h,fx.fire);
+      showGlass(o,span,size/lensSize,w,h,pulse);
     }
   }
   return {draw,dispose};

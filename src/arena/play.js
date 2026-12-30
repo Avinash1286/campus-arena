@@ -24,6 +24,8 @@ function createPlay(send,leave,sound,stats) {
   let drag,stick,firePointer,moveX=0,moveZ=0,pickTimer,pickPointer,dismissPicker=false;
   let anim,lastFrame,acc=0,lastShot=0,lastEvent=0,lastTag=0,shownFeed='',shownScore='',nextHUD=0;
   let hit=-1e6,hurt=-1e6,hurtYaw=0,tagged=-1e6,fired=-1e6,tagName='',kick=0,land=0;
+  let recovery=1,damageTarget=-1,damageAmount=0,damageCritical=false;
+  let lastSupport,stepOffset=0;
   let zoom=0,lastBob=0,elapsed=0,lastCount=0,frameAverage=16,tablePinned=false;
   let flybyAt=0,objectiveAt=0;
   const stoneShots=new Int32Array(8),vestShots=new Int32Array(8),impactShots=new Int32Array(8);
@@ -54,13 +56,28 @@ function createPlay(send,leave,sound,stats) {
     renderer=createMapView(canvas(),world,walker,roaming);
     return renderer.ready.then(()=>'Lite');
   }
+  // A practice round runs its room and renderer in the same page. Share
+  // the map object so both use the same cached collision and spawn index.
+  let loadingWorld;
+  function worldData() {
+    if(world)return Promise.resolve(world);
+    if(loadingWorld)return loadingWorld;
+    const request=fetch(ArenaGame.WORLD_FILE,{cache:'no-cache'}).then(async r=>{
+      if(!r.ok)throw Error('Missing game world');
+      const map=await r.json();
+      if(map.outline && !map.spawnPlan?.areas?.length)throw Error('Refresh to load the new campus.');
+      return map;
+    }).catch(error=>{
+      if(loadingWorld===request)loadingWorld=null;
+      throw error;
+    });
+    return loadingWorld=request;
+  }
   async function init(quality,explore=false) {
     const epoch=++session;
     roaming=explore;
     if (!world) {
-      const r=await fetch('world.json');
-      if (!r.ok) throw Error('Missing game world');
-      const map=await r.json();
+      const map=await worldData();
       if (epoch!==session) return;
       walker=ArenaGame.layout(map).walker;world=map;
       geometry=makeRadar();
@@ -366,14 +383,20 @@ function createPlay(send,leave,sound,stats) {
     fired=now;lastShot=p.shots;
     const strength=WEAPONS[p.weapon].kick;
     sound.shot(p.weapon);
-    kick=Math.min(2.1,kick+.92*strength);
-    lookKick=Math.min(.075,lookKick+.012*strength*(1-.44*p.ads));
+    // Fast receiver movement, with a separate, smaller angular impulse.
+    // A braced weapon transfers less motion to the player's line of sight.
+    kick=Math.min(2.15,kick+1.08*strength);
+    recovery=Math.exp(-stepMs/(42+17*strength));
+    lookKick=Math.min(.065,lookKick+.014*strength*(1-.55*p.ads)*(1-.17*p.crouch));
     flashes[id]=now;debris.brass(p,id,id,now);
   }
   function tick(now) {
+    // Recover aim on the 60 Hz input clock, including when a slow display
+    // frame has to process several trigger edges. Render between ticks.
+    lookKick*=recovery;
     const action=input(),{cmd,fired:shot,p,previous}=model.step(action);
-    if (!roaming) send(cmd);
     if (p.respawn || p.away) return;
+    if (!roaming) send(cmd);
     if (shot && (p.shots>lastShot || now-fired>WEAPONS[p.weapon].interval*stepMs*1.4)) localFire(p,now);
     if (p.weapon!==previous.weapon) {sound.cancelMagazine();drawWeapon(p.weapon);}
     if (p.reload>previous.reload) sound.magazineChange(p.weapon);
@@ -389,15 +412,23 @@ function createPlay(send,leave,sound,stats) {
   }
   function scores(msg) {
     const {players}=msg.match;
+    // The practice room can publish every simulation step. Avoid sorting
+    // the board, formatting names and touching the DOM on movement alone.
+    if(shownScore && players.length===shownScore.match.players.length &&
+       msg.match.teamScores?.[0]===shownScore.match.teamScores?.[0] &&
+       msg.match.teamScores?.[1]===shownScore.match.teamScores?.[1] &&
+       players.every((p,i)=>{
+         const q=shownScore.match.players[i];
+         return p?.score===q?.score && p?.deaths===q?.deaths && p?.points===q?.points &&
+           p?.away===q?.away && msg.peers[i]?.name===shownScore.peers[i]?.name;
+       }))return;
+    shownScore=msg;
     const order=ranking(msg),enemy=order.find(i=>i!==id);
     const {teamScores}=msg.match,team=players[id].team;
     put('scoreA',teamScores?teamScores[team]:players[id].score);
     put('scoreB',teamScores?teamScores[1-team]:players[enemy]?.score ?? 0);
     put('playerName',teamScores?ArenaRules.TEAM_NAMES[team]:names(msg,id));
     put('enemyName',teamScores?ArenaRules.TEAM_NAMES[1-team]:enemy===undefined?'Open':names(msg,enemy));
-    const key=order.map(i=>[names(msg,i),players[i].points,players[i].score,players[i].deaths,players[i].away].join('|')).join('/');
-    if (key===shownScore) return;
-    shownScore=key;
     const body=$('table');body.replaceChildren();
     function row(rank,name,points,outs,mine,i,objective) {
       const div=document.createElement('div'),label=document.createElement('span');
@@ -438,10 +469,24 @@ function createPlay(send,leave,sound,stats) {
     sound.play(name,pos?.245:.345,speed,pos,.13);
     if (weapon===1) sound.play('equip',pos?.105:.155,1.36,pos,.06,.065);
   }
+  function confirmDamage(now,target,amount,critical) {
+    if(target===id || !(amount>0))return;
+    // Only add damage the room actually deducted. A scatter shot may
+    // arrive in two pieces, and snapshots may carry the same event again.
+    const same=target===damageTarget && now-hit<335;
+    damageAmount=amount+(same ? damageAmount : 0);
+    damageCritical=!!critical || (same && damageCritical);
+    damageTarget=target;hit=now;
+    put('damage',damageAmount);
+    $('damage').classList.toggle('critical',damageCritical);
+    $('hit').classList.toggle('critical',!!critical);
+  }
   function receiveWorld(msg,now,first,mine) {
     const m=msg.match,prev=first?null:latest.match;
     if (!prev || m.tick!==prev.tick || msg.phase!==latest.phase) snapshotTime=now;
-    supplies=ArenaGame.layout(world).supplies.filter(s=>m.supplies?.[s.id]?.[0]<=m.tick);
+    const map=ArenaGame.layout(world);
+    const cases=map.spawns.area?.(m.area)?.supplies??map.supplies;
+    supplies=cases.filter(s=>m.supplies?.[s.id]?.[0]<=m.tick);
     if (!prev || msg.phase!=='play') return;
     for (const [i,p] of m.players.entries()) {
       const old=prev.players[i];
@@ -472,7 +517,8 @@ function createPlay(send,leave,sound,stats) {
       const gap=Math.hypot(b.x-mine.x,b.y-mine.y,b.z-mine.z);
       jolt=Math.max(jolt,clamp(1-gap/85,0,1));
       if (b.by===id && b.hits.some(([k])=>k!==id)) {
-        hit=now;$('hit').classList.toggle('critical',false);sound.play('impact',.35,.95);
+        for(const [target,amount] of b.hits)confirmDamage(now,target,amount,false);
+        sound.play('impact',.35,.95);
       }
       if (b.hits.some(([k])=>k===id)) {
         hurt=now;hurtYaw=Math.atan2(b.x-mine.x,mine.z-b.z);sound.play('vest',.58,.89);
@@ -480,7 +526,7 @@ function createPlay(send,leave,sound,stats) {
     }
     for (const [i,s] of (m.supplies||[]).entries()) {
       if (s[0]<=m.tick || s[0]===prev.supplies?.[i]?.[0]) continue;
-      const item=ArenaGame.layout(world).supplies[i];
+      const item=cases[i];
       if (!item) continue;
       if (s[1]===id) {
         toastAt=now;notice=item.kind==='ammo'?'Magazines full':'+'+s[2]+' shield';
@@ -521,7 +567,7 @@ function createPlay(send,leave,sound,stats) {
       if (!event.end) {
         if (event.by!==id) {
           sound.shot(event.gun,player,event.by);flashes[event.by]=now;
-          debris.brass(player,event.by,id,now);
+          debris.brass({...player,weapon:event.gun,shots:event.shot},event.by,id,now);
           detection[event.by]=now;
         } else if (event.shot>lastShot && now-fired>80)
           localFire({...player,weapon:event.gun,shots:event.shot},now);
@@ -529,13 +575,14 @@ function createPlay(send,leave,sound,stats) {
       }
       const [x,y,z]=event.end;
       const impact={x,y,z};
+      const origin=debris.origin?.(event.by,event.shot)||player;
       // Audible near misses use the closest point of the incoming trail.
       if(event.by!==id && !auth.respawn && now-flybyAt>165 && !event.hits.some(([i])=>i===id)) {
-        const dx=x-player.x,dy=y-player.y,dz=z-player.z;
-        const t=((auth.x-player.x)*dx+(auth.y-player.y)*dy+(auth.z-player.z)*dz)/
+        const dx=x-origin.x,dy=y-origin.y,dz=z-origin.z;
+        const t=((auth.x-origin.x)*dx+(auth.y-origin.y)*dy+(auth.z-origin.z)*dz)/
           Math.max(.001,dx*dx+dy*dy+dz*dz);
         if(t>.03 && t<.998) {
-          const pass={x:player.x+t*dx,y:player.y+t*dy,z:player.z+t*dz};
+          const pass={x:origin.x+t*dx,y:origin.y+t*dy,z:origin.z+t*dz};
           const distance=Math.hypot(pass.x-auth.x,pass.y-auth.y,pass.z-auth.z);
           if(distance<10) {
             sound.play('flyby',.29*(1-distance/11),.87+Math.random()*.25,pass,.07);
@@ -543,15 +590,15 @@ function createPlay(send,leave,sound,stats) {
           }
         }
       }
-      debris.impact(impact,player,!!event.hits.length,now);
+      debris.impact(impact,origin,!!event.hits.length,now,event.gun,event.critical);
       if (event.shot>stoneShots[event.by] && !event.hits.length && Math.hypot(x-auth.x,y-auth.y,z-auth.z)<46) {
         stoneShots[event.by]=event.shot;sound.play('stone',.23,1,impact);
       }
-      trails.push({from:player,to:impact,when:now,who:event.by,hit:!!event.hits.length});
+      trails.push({from:origin,to:impact,when:now,who:event.by,hit:!!event.hits.length,gun:event.gun,critical:event.critical});
       if (trails.length>32) trails.shift();
-      for (const [target] of event.hits) {
+      for (const [target,amount] of event.hits) {
         if (event.by===id) {
-          hit=now;$('hit').classList.toggle('critical',event.critical);
+          confirmDamage(now,target,amount,event.critical);
           if (event.shot>impactShots[target]) {
             impactShots[target]=event.shot;sound.play('impact',.31,event.critical?1.44:1.05);
           }
@@ -587,7 +634,7 @@ function createPlay(send,leave,sound,stats) {
     presentMenu(false);
     pingAt=tossAt=toastAt=-1e6;tossLife=-1;jolt=0;throwTimes=[];
     frames=0;lastMeasure=lastFrame=now;lastCount=0;acc=0;nextHUD=0;
-    hit=hurt=tagged=fired=-1e6;
+    hit=hurt=tagged=fired=-1e6;lastSupport=undefined;stepOffset=0;
     shownFeed='';shownScore='';$('feed').replaceChildren();
     steps=[];flashes=[];trails=[];detection=[];supplies=[];
     stoneShots.fill(0);vestShots.fill(0);impactShots.fill(0);
@@ -642,11 +689,18 @@ function createPlay(send,leave,sound,stats) {
     if (msg.phase==='countdown') {
       const count=Math.ceil(msg.wait/1000);
       if (lastCount!==count) {lastCount=count;sound.play('click',.28,1.08);}
-    } else if (first && msg.phase==='play') sound.play('chime',.27,1.3);
+    } else if (first && msg.phase==='play') {
+      // A released tap during countdown should not spend ammo, jump or
+      // reload at the horn. A button still held down is read on tick one.
+      tap=jump=reload=false;
+      sound.play('chime',.27,1.3);
+    }
     const fresh=model.update(msg,now);
     if (fresh) {
       yaw=mine.yaw;pitch=mine.pitch;slot=mine.weapon;
       lastShot=mine.shots;lookKick=kick=0;clear();sound.cancelMagazine();
+      lastSupport=undefined;stepOffset=land=0;steps[id]=null;
+      hit=fired=-1e6;damageTarget=-1;$('damage').style.opacity=0;
     }
     const goal=msg.match.objectives;
     if(!beginning && goal && now-objectiveAt>420) {
@@ -727,7 +781,7 @@ function createPlay(send,leave,sound,stats) {
   function footsteps(players,dt) {
     for(const [i,p] of players.entries()) {
       if (!p || p.away || p.respawn) {steps[i]=null;continue;}
-      const s=steps[i] ||= {x:p.x,z:p.z,total:0,foot:0,index:0,weight:0};
+      const s=steps[i] ||= {x:p.x,z:p.z,total:0,foot:.5,index:0,weight:0};
       s.sprint=mix(s.sprint||0,p.sprint?1:0,1-Math.exp(-dt/103));
       if (s.wasAir && p.grounded && (s.sinceLanding??1000)>280) {
         s.land=clamp(-s.vertical*.021,.18,.78);
@@ -744,15 +798,16 @@ function createPlay(send,leave,sound,stats) {
       s.land=(s.land||0)*Math.exp(-dt/126);
       if(p.slide && !s.slide && i!==id) sound.play('slide',.25,1,p);
       s.slide=p.slide;
-      if (roaming) s.glide=p.slide?Math.min(1,p.slide/6):Math.max(0,(s.glide||0)-dt/130);
+      s.glide=p.slide?Math.min(1,p.slide/6):Math.max(0,(s.glide||0)-dt/130);
       const dx=p.x-s.x,dz=p.z-s.z;
       let dist=Math.hypot(dx,dz);
       // Corrections and teleports aren't strides. Measure only grounded travel.
       if (!p.grounded || p.slide || dist>Math.max(4,dt*.08) || Math.hypot(p.vx,p.vz)<.6) dist=0;
-      const stride=p.sprint?11.7:p.crouch>.5?6.7:9.6;
+      const stride=ArenaPose.stride(p);
       s.total+=dist/stride;
       s.foot+=dist/stride;s.x=p.x;s.z=p.z;
       s.weight=mix(s.weight,clamp(dist*1000/Math.max(dt,1)/27,0,1),1-Math.exp(-dt/85));
+      ArenaPose.updateGait(s,p,dt);
       if (s.foot>=1) {
         s.foot%=1;
         if (p.crouch<.6 && (i===id || Math.hypot(p.x-auth.x,p.z-auth.z)<132)) {
@@ -813,7 +868,15 @@ function createPlay(send,leave,sound,stats) {
       for (const [i,btn] of glyphs.entries()) btn.setAttribute('aria-pressed',String(me.weapon===i));
       nextHUD=now+70;
     }
-    $('hit').style.opacity=clamp(1-(now-hit)/180,0,1);
+    const age=Math.max(0,now-hit);
+    $('hit').style.opacity=clamp(1-age/185,0,1);
+    const number=$('damage');
+    const alpha=auth.respawn || counting || menu ? 0 : clamp((510-age)/215,0,1);
+    number.style.opacity=alpha;
+    if(alpha && !reduceMotion.matches) {
+      const punch=Math.exp(-age/64);
+      number.style.transform='translateY('+(-age*.026)+'px) scale('+(1+.19*punch)+')';
+    }
     $('wash').style.opacity=clamp(1-(now-hurt)/340,0,1)*.86;
     $('wedge').style.opacity=clamp(1-(now-hurt)/1100,0,1);
     $('wedge').style.transform='rotate('+(hurtYaw-yaw)+'rad)';
@@ -831,12 +894,21 @@ function createPlay(send,leave,sound,stats) {
     if (!active) return;
     const dt=roaming && (menu || game.inert) ? 0 : clamp(now-lastFrame,0,100);
     frameAverage=mix(frameAverage,dt,.04);
+    // Incoming reports can arrive between animation frames. Expose each
+    // new flash once even on a display slower than the effect's duration.
+    for(let i=0;i<flashes.length;i++) {
+      if(!(flashes[i]>lastFrame && now-flashes[i]<100))continue;
+      if(i===id && fired===flashes[i])fired=now;
+      flashes[i]=now;
+    }
     lastFrame=now;
+    kick*=Math.exp(-dt/71);land*=Math.exp(-dt/115);
     if (latest.phase==='play') {
       acc+=dt;elapsed+=dt;
       while (acc>=stepMs) {tick(now);acc-=stepMs;}
     }
-    const {me,players}=model.sample(now,dt,acc/stepMs,yaw,clamp(pitch+lookKick,-1.31,1.31));
+    const alpha=acc/stepMs;
+    const {me,players}=model.sample(now,dt,alpha,yaw,clamp(pitch+lookKick*recovery**alpha,-1.31,1.31));
     sound.listen(me);
     footsteps(players,dt);
     const step=steps[id];
@@ -847,16 +919,24 @@ function createPlay(send,leave,sound,stats) {
       mix(zoom,1+me.ads*(magnification-1),1-Math.exp(-dt/48));
     const cam=roaming?ArenaRoam.camera(walker,world,me,third):camera(walker,world,me,third,me.ads);
     const motion=reduceMotion.matches?.18:1;
+    // Let the eye follow small terrain steps over a few frames. The feet,
+    // physical body, jump arc and the fully aimed sight stay exact.
+    const support=me.grounded && !me.respawn ? feet(me,world) : undefined;
+    if(support!==undefined && lastSupport!==undefined && Math.abs(support-lastSupport)<=ArenaMotion.STEP_DOWN)
+      stepOffset=clamp(stepOffset+lastSupport-support,-1.75,1.75)*Math.exp(-dt/68);
+    else stepOffset=0;
+    lastSupport=support;
+    cam.y+=stepOffset*(1-me.ads);
     if (jolt>.001) {
       cam.y+=Math.sin(now*.149)*.31*jolt*motion;
       cam.pitch+=Math.cos(now*.093)*.014*jolt*motion;
       jolt*=Math.exp(-dt/118);
     }
-    if (!third) cam.y+=(.063*lastBob*(1-me.ads)-land)*motion;
-    const fx={now,dt,id,roam:roaming,actors:players,view:cam,zoom,third:third && cam.distance>6,bounce,flashes,steps,colors,elapsed,objectives:latest.match.objectives,
+    if (!third) cam.y+=(.063*lastBob-land)*(1-me.ads)*motion;
+    const fx={now,dt,id,floor:walker.floor,roam:roaming,actors:players,view:cam,zoom,third:third && cam.distance>6,bounce,flashes,steps,colors,elapsed,objectives:latest.match.objectives,
       supplies,marks:latest.marks||[],grenades:[],blasts:[],throws:throwTimes.map(t=>now-t),
       swayX:swayX*motion,swayY:swayY*motion,land:land*motion,low:frameAverage>38,kick,bob:lastBob*motion,
-      fire:clamp(1-(now-fired)/90,0,1),trails,debris:debris?.update(now,dt) || [],damage:clamp(1-(now-hurt)/290,0,1)};
+      fire:clamp(1-(now-fired)/90,0,1),trails,debris:debris?.update(now,dt,players) || [],damage:clamp(1-(now-hurt)/290,0,1)};
     fx.optic=roaming?null:ArenaPose.optic(me,fx,innerWidth/Math.max(1,innerHeight));
     if(fx.optic)zoom=fx.zoom=1+fx.optic.amount*(magnification-1);
     if (!roaming) projectiles(fx,now);
@@ -865,9 +945,7 @@ function createPlay(send,leave,sound,stats) {
     if (objective) put('objective',objective);
     hud(now,me,players,fx.optic);
     if (trails.length && now-trails[0].when>680) trails=trails.filter(t=>now-t.when<=680);
-    kick*=Math.exp(-dt/69);land*=Math.exp(-dt/115);
     swayX*=Math.exp(-dt/75);swayY*=Math.exp(-dt/75);
-    lookKick*=Math.exp(-dt/94);
     anim=requestAnimationFrame(draw);
   }
   function hide() {
@@ -879,12 +957,12 @@ function createPlay(send,leave,sound,stats) {
     if (guide.open) guide.close();
   }
   function dispose() {
-    session++;hide();
+    session++;loadingWorld=null;hide();
     renderer?.dispose();renderer=null;scene.replaceChildren();
     if (roaming) {
       roaming=false;third=remembered('arena-view','1')==='3';
       showMode();
     }
   }
-  return {init,roam,update,hide,dispose,clear};
+  return {init,worldData,roam,update,hide,dispose,clear};
 }

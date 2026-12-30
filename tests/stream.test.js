@@ -81,7 +81,7 @@ test('a broken stream resumes the same seat over HTTP with the same trigger sequ
   const channel=vm.runInNewContext(network+';ArenaNetwork.edge()',ctx);
   channel.receive=p=>seen.push(p);
   channel.lost=()=>{closed=true;};
-  channel.open({type:'enter',create:true,version:2});
+  channel.open({type:'enter',create:true,version:ArenaWire.VERSION});
   t.after(()=>channel.close(false));
   while(!streams.length)await delay(15);
   assert.ok(channel.stats.stream);
@@ -122,7 +122,7 @@ test('throws and pings overtake delayed motion replies without blocking the next
   channel.receive=()=>{};
   channel.lost=()=>assert.fail('Unexpected reconnect');
   t.after(()=>{release();channel.close(false);});
-  channel.open({type:'enter',create:true,version:2});
+  channel.open({type:'enter',create:true,version:ArenaWire.VERSION});
   while(!channel.stats.stream)await delay(5);
   channel.send({type:'input',seq:1,weapon:2,round:1});
   while(!actions.length)await delay(5);
@@ -153,7 +153,7 @@ test('HTTP fallback retries a lost toss or ping once with its original bounds', 
   channel.receive=()=>{};
   channel.lost=()=>assert.fail('Unexpected reconnect');
   t.after(()=>channel.close(false));
-  channel.open({type:'enter',create:true,version:2});
+  channel.open({type:'enter',create:true,version:ArenaWire.VERSION});
   while(!revision)await delay(5);
   const grenade={type:'throw',life:1,yaw:.21,pitch:.11,round:2};
   const ping={type:'pingMark',viewTick:106,yaw:.8,pitch:.1,round:2};
@@ -181,7 +181,7 @@ test('busy action retries stay bounded while normal movement succeeds', {timeout
   channel.receive=()=>{};
   channel.lost=()=>lost++;
   t.after(()=>channel.close(false));
-  channel.open({type:'enter',create:true,version:2});
+  channel.open({type:'enter',create:true,version:ArenaWire.VERSION});
   while(revision<2)await delay(5);
   const before=revision;
   channel.send({type:'throw',life:1,yaw:.21,pitch:.11,round:2});
@@ -216,7 +216,7 @@ test('a dropped socket upgrades again on the same seat and retires retries on le
   const channel=vm.runInNewContext(network+';ArenaNetwork.edge()',ctx);
   channel.receive=p=>seen.push(p);
   channel.lost=()=>assert.fail('a stream drop should preserve the original HTTP seat');
-  channel.open({type:'enter',create:true,version:2});
+  channel.open({type:'enter',create:true,version:ArenaWire.VERSION});
   t.after(()=>channel.close(false));
   while(accepted.length<5)await delay(15);
   firstSocket.terminate();
@@ -271,7 +271,7 @@ test('a stalled stream releases movement slots for the newest live pulses and pr
       }};
     const ch=vm.runInNewContext(network+';ArenaNetwork.edge()',ctx);
     ch.receive=()=>{};ch.lost=()=>assert.fail('Unexpected reconnect');
-    ch.open({type:'enter',version:2,create:true});
+    ch.open({type:'enter',version:ArenaWire.VERSION,create:true});
     const pulses=[];
     for(let seq=1;seq<=73;seq++) {
       await until(2+(seq-1)*1000/60);

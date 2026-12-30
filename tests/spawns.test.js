@@ -2,10 +2,10 @@
 
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {createDuel,layout,closest,PROTECT,rules}=require('../server/duel.js');
+const {createDuel,layout,closest,PROTECT,rules,FRAG_REACH,stepGrenade}=require('../server/duel.js');
 const {direction}=require('../src/arena/movement.js');
 const world=require('../dist/arena/world.json');
-const {walker,cx,cz}=layout(world);
+const {walker,cx,cz,spawns,pads}=layout(world);
 const roster=[0,1,2,3,4,5,6,7];
 const gameFor=(mode,seed=45,ids=roster)=>createDuel(world,null,ids,mode,[],seed);
 const offsets=game=>game.peek().map(p=>[p.x-cx,p.z-cz]);
@@ -55,7 +55,7 @@ test('seed zero preserves opening positions, other seeds vary duel lanes and squ
           assert.equal(hit.id,1-i,`duel lane obstructed or facing away, ${label}`);
         }
         if(mode==='flags') {
-          assert.ok((p.z-cz)*(p.team===0?1:-1)>0,label);
+          assert.ok(distance(p,game.markers.flags[p.team])<distance(p,game.markers.flags[1-p.team]),label);
           for(const flag of game.markers.flags)assert.ok(distance(p,flag)>8,label);
         }
       }
@@ -85,8 +85,17 @@ test('eight simultaneous returns reserve separate safe spots and avoid recent po
         const nearest=Math.min(...rivals.map(q=>distance(p,q)));
         assert.ok(nearest>=24,`enemy too close ${label}`);
         const [dx,,dz]=direction(p.yaw,0);
-        assert.ok(rivals.some(q=>Math.hypot(p.x+dx*nearest-q.x,p.z+dz*nearest-q.z)<1e-6),
-          `not facing a nearest rival ${label}`);
+        const clear=(dx,dz,length)=>{
+          for(let d=2;d<=length;d+=2)
+            if(!walker.clearAtLeast([p.x+dx*d,p.z+dz*d],.23))return false;
+          return true;
+        };
+        const rival=rivals.find(q=>distance(p,q)===nearest);
+        if(clear((rival.x-p.x)/nearest,(rival.z-p.z)/nearest,14)) {
+          assert.ok(Math.hypot(p.x+dx*nearest-rival.x,p.z+dz*nearest-rival.z)<1e-6,
+            `turned away from an open route ${label}`);
+        }
+        assert.ok(clear(dx,dz,10),`facing directly into cover ${label}`);
         for(const zone of game.markers.zones)assert.ok(distance(p,zone)>=zone.radius+2,label);
         for(const flag of game.markers.flags)assert.ok(distance(p,flag)>=10,label);
         visited[i].add(p.x+','+p.z);
@@ -132,4 +141,118 @@ test('checkpoint replay preserves the seed, recent placements and pending simult
     }
     assert.deepEqual(replay.checkpoint(),game.checkpoint());
   }
+});
+
+test('all campus openings have working sightlines, balanced sides and reachable pickups',()=>{
+  const {plan,nav}=spawns;
+  const {distances}=require('../src/arena/navigation');
+  assert.ok(plan && plan.sites.length>9000 && plan.areas.length>600);
+  const connected=distances(nav,{x:cx,z:cz});
+  const points=new Set();
+  for(const cell of plan.sites) {
+    const [x,z]=pads[spawns.ids[cell]];
+    assert.ok(connected[cell]<65535 && !nav.wall[cell]);
+    points.add(x+','+z);
+  }
+  assert.equal(points.size,plan.sites.length);
+  for(const [mode,[first,count]] of Object.entries(plan.ranges)){
+    const sectors=new Set();
+    for(let n=0;n<count;n++) {
+      const seed=n || count,label=mode+' opening '+n;
+      const area=spawns.area(first+n),game=gameFor(mode,seed),players=game.peek();
+      assert.equal(game.snapshot().area,first+n);
+      const {starts,cases,goals}=plan.areas[first+n];
+      assert.equal(new Set([...starts,...cases,...goals]).size,16+goals.length,label);
+      for(const cell of [...cases,...goals])assert.ok(connected[cell]<65535,label);
+      const [a,b]=players;
+      const lane=[a,b];
+      for(const [i,p] of lane.entries()){
+        const hit=closest(world,p,direction(p.yaw,p.pitch),lane,i);
+        assert.equal(hit.id,1-i,label);
+        assert.ok(hit.critical,label);
+      }
+      sectors.add(Math.floor(a.x/100)+','+Math.floor(a.z/100));
+      for(const [i,p] of players.entries()){
+        assert.equal(p.y,walker.floor([p.x,p.z])+world.eye,label);
+        assert.ok(walker.clearAtLeast([p.x,p.z],1.5),label);
+        for(let d=2;d<=14;d+=2) {
+          const ahead=[p.x+Math.sin(p.yaw)*d,p.z-Math.cos(p.yaw)*d];
+          assert.ok(walker.clearAtLeast(ahead,.23),label+' faces a wall at seat '+i);
+        }
+        for(const q of players.slice(0,i)){
+          const limit=mode==='solo'?40:p.team===q.team?16:62;
+          assert.ok(distance(p,q)>=limit,label);
+        }
+        if(mode==='flags')assert.ok(distance(p,area.goals[p.team])<distance(p,area.goals[1-p.team]),label);
+        for(const q of area.supplies)assert.ok(distance(p,q)>=16,label);
+        for(const q of area.goals)assert.ok(distance(p,q)>=(mode==='flags'?16:mode==='posts'?20:23),label);
+      }
+      assert.equal(area.supplies.filter(s=>s.kind==='ammo').length,4,label);
+    }
+    assert.ok(sectors.size>=24,mode+' lacks campus coverage: '+sectors.size);
+  }
+});
+
+test('the first player back after a trade has a clear path even with no living opponent',()=>{
+  for(const mode of rules.MODES) {
+    const game=gameFor(mode.key,719231,[0,1]);
+    returning(game,[0,1]);
+    game.peek()[1].respawn=8;
+    game.step();
+    const [p,q]=game.peek();
+    assert.ok(!p.respawn && q.respawn);
+    for(let d=2;d<=14;d+=2){
+      const ahead=[p.x+Math.sin(p.yaw)*d,p.z-Math.cos(p.yaw)*d];
+      assert.ok(walker.clearAtLeast(ahead,.23),mode.key+' faces a wall after a trade');
+    }
+  }
+});
+
+test('a projected blast blocks a return spot even before a grenade gets close',()=>{
+  const match=gameFor('solo',17,[0,1]);
+  returning(match,[0]);
+  const probe=restore(match);
+  probe.step();
+  const site=probe.peek()[0];
+  // Fly in from clear ground far enough away that checking the current
+  // position alone would miss this hazard. Pick a path clear of cover.
+  let grenade,detonation;
+  for(let angle=0;angle<Math.PI*2;angle+=Math.PI/16) {
+    const dx=Math.cos(angle),dz=Math.sin(angle);
+    const g={by:1,id:1,x:site.x-dx*63,y:site.y,z:site.z-dz*63,
+      vx:dx*90,vy:16,vz:dz*90,fuse:42,bounces:0};
+    const end={...g};
+    while(end.fuse>0)stepGrenade(walker,world,end);
+    if(distance(end,site)<4){grenade=g;detonation=end;break;}
+  }
+  assert.ok(grenade && distance(grenade,site)>FRAG_REACH+5);
+  const state=match.checkpoint();
+  const active=createDuel(world,{...state,eventId:1,grenades:[grenade]});
+  const next={...grenade};stepGrenade(walker,world,next);
+  active.step();
+  assert.deepEqual(active.snapshot().grenades,[next],'prediction altered real flight');
+  assert.ok(distance(active.peek()[0],detonation)>=FRAG_REACH+5);
+});
+
+test('consecutive deaths change approach and follow the action outside the court',()=>{
+  const {step}=spawns.nav;
+  const {distances,cell}=require('../src/arena/navigation');
+  const sectors=new Set();
+  for(const index of [10,35,54,89,102,132,149,168,185]) {
+    const game=gameFor('solo',index,[0,1]),enemy=game.peek()[1];
+    const field=distances(spawns.nav,enemy),recent=new Set();
+    for(let j=0;j<8;j++){
+      // Respect the minimum three-second interval between lives.
+      for(let elapsed=1;elapsed<180;elapsed++)game.step();
+      returning(game,[0]);game.step();
+      const p=game.peek()[0];
+      const at=cell(spawns.nav,p);
+      assert.ok(!recent.has(at),'a recently used point was repeated');
+      assert.ok(field[at]*step<300,'return too far from the action');
+      assert.ok(distance(p,enemy)>=38);
+      sectors.add(Math.floor(p.x/100)+','+Math.floor(p.z/100));
+      recent.add(at);
+    }
+  }
+  assert.ok(sectors.size>=18,'returns remained clustered in '+sectors.size+' sectors');
 });

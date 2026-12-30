@@ -27,6 +27,27 @@ function makeWalker(world) {
   function near([x,z]) {
     return squares.get(Math.floor(x/SIZE)*4096 + Math.floor(z/SIZE)) || empty;
   }
+  // Most feet are outside all lawn and basin outlines. Skip the polygon
+  // walk when both boots, a particle or a candidate spawn are elsewhere.
+  const bounds=({path,top})=>{
+    let left=Infinity,right=-Infinity,front=Infinity,back=-Infinity;
+    for(const [x,z] of path) {
+      left=Math.min(left,x);right=Math.max(right,x);
+      front=Math.min(front,z);back=Math.max(back,z);
+    }
+    return {path,top,left,right,front,back};
+  };
+  const basins=(world.sunk||[]).map(bounds),lawns=(world.lawns||[]).map(bounds);
+  function within(area,x,z) {
+    if(x<area.left || x>area.right || z<area.front || z>area.back)return false;
+    const {path}=area;
+    let inside=false;
+    for(let i=0,j=path.length-1;i<path.length;j=i++) {
+      const a=path[i],b=path[j];
+      if((a[1]>z)!==(b[1]>z) && x<(b[0]-a[0])*(z-a[1])/(b[1]-a[1])+a[0])inside=!inside;
+    }
+    return inside;
+  }
   function push(p, x, z, w, d, c, s) {
     const dx = p[0] - x, dz = p[1] - z;
     const u = dx * c + dz * s, v = -dx * s + dz * c;
@@ -79,7 +100,18 @@ function makeWalker(world) {
     // The spatial index already includes everything within REACH. Placement
     // checks need only a yes/no answer, even in the middle of open ground.
     clearAtLeast(p,margin) {
-      return margin+R<=REACH ? gapTo(p,near(p))>=margin+R : clear(p)>=margin;
+      const radius=margin+R;
+      if(!(radius>0 && radius<=REACH))return clear(p)>=margin;
+      const {boxes,discs}=near(p);
+      for(const b of boxes) {
+        const dx=p[0]-b[0],dz=p[1]-b[1];
+        const u=Math.abs(dx*b[4]+dz*b[5])-b[2];
+        if(u>=radius)continue;
+        const v=Math.abs(dz*b[4]-dx*b[5])-b[3];
+        if(v<radius && Math.max(u,0)**2+Math.max(v,0)**2<radius*radius)return false;
+      }
+      for(const d of discs)if((p[0]-d[0])**2+(p[1]-d[1])**2<(d[2]+radius)**2)return false;
+      return true;
     },
     // Small substeps stop a slow frame from jumping through a thin fence.
     move(from, dx, dz, skip) {
@@ -92,24 +124,16 @@ function makeWalker(world) {
       }
       return at;
     },
-    floor([x, z]) {
-      const within = path => {
-        let inside = false;
-        for (let i = 0, j = path.length - 1; i < path.length; j = i++) {
-          const [ax, az] = path[i], [bx, bz] = path[j];
-          if ((az > z) !== (bz > z) && x < (bx - ax) * (z - az) / (bz - az) + ax) inside = !inside;
-        }
-        return inside;
-      };
+    floor(point) {
+      const [x,z]=point;
       let y = .7;
-      for (const { path, top } of world.sunk || []) if (within(path)) y = top;
-      for (const [bx, bz, w, d, c, s, top] of near([x,z]).floors) {
-        const dx = x - bx, dz = z - bz;
-        if (Math.abs(dx * c + dz * s) <= w && Math.abs(-dx * s + dz * c) <= d) y = Math.max(y, top);
+      for(const area of basins)if(within(area,x,z))y=area.top;
+      for(const b of near(point).floors) {
+        if(b[6]<=y)continue;
+        const dx=x-b[0],dz=z-b[1];
+        if(Math.abs(dx*b[4]+dz*b[5])<=b[2] && Math.abs(dz*b[4]-dx*b[5])<=b[3])y=b[6];
       }
-      for (const { path, top } of world.lawns || []) {
-        if (within(path)) y = Math.max(y, top);
-      }
+      for(const area of lawns)if(area.top>y && within(area,x,z))y=area.top;
       return y;
     },
     // Depth past the wall line when standing in an entrance recess, otherwise null.

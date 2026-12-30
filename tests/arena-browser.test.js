@@ -207,12 +207,12 @@ test('Free roam can be cancelled and retried without losing a pending invitation
   let release;
   const hold=new Promise(resolve=>{release=resolve;});
   let requests=0;
-  await p.route('**/world.json',async route=>{
+  await p.route('**/world.json?v=3',async route=>{
     if (++requests===1) await hold;
     else if (requests===2) return route.fulfill({status:503});
     return route.continue();
   });
-  const loading=p.waitForRequest('**/world.json');
+  const loading=p.waitForRequest('**/world.json?v=3');
   await p.click('#roam');await loading;
   assert.equal(await p.isDisabled('#practice'),true);
   await p.click('#roam');
@@ -295,12 +295,13 @@ test('eight browser guests share team state, a ninth is rejected and all can lea
   const green=await Promise.all(group.map(p=>value(p,'playerName')));
   assert.equal(green.filter(t=>t==='Lime').length,4);
   assert.equal(green.filter(t=>t==='Ember').length,4);
-  // Staggered teams face downfield. Aim across to the nearest visible
-  // opposing lane using a normal drag, with no changes to simulation state.
+  // Seats 0 and 1 share a clear lane for every map rotation. Aim for the
+  // opposing torso with a normal drag, without changing simulation state.
   const response=await host.waitForResponse(r=>r.url()===app.origin+'/api/duel' && r.status()===200);
   const packet=(await response.json()).messages.find(m=>m.type==='state');
   const [me,...others]=require('../src/arena/wire').expand(packet).match.players;
-  const target=others.filter(p=>p.team!==me.team).sort((a,b)=>Math.abs(a.x-me.x)-Math.abs(b.x-me.x))[0];
+  const target=others[0];
+  assert.notEqual(me.team,target.team);
   const distance=Math.hypot(target.x-me.x,target.z-me.z);
   const yaw=Math.atan2(target.x-me.x,me.z-target.z)-me.yaw;
   const pitch=Math.atan2(target.y-3-me.y,distance)-me.pitch;

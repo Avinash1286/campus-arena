@@ -1,11 +1,12 @@
 'use strict';
 
-// Coordinates use the same plan units and court anchor as the campus. The
-// room, offline practice and a Worker replay all make the same choices.
+// The room, offline practice and a Worker replay all make the same choices.
+// Keep the old pad numbers for in-flight checkpoints and small fixture maps.
 const ArenaSpawns=(()=>{
   const node=typeof module!=='undefined';
   const {trace}=node?require('./movement.js'):ArenaMotion;
   const {TRACK}=node?require('./rules.js'):ArenaRules;
+  const navigation=node?require('./navigation.js'):ArenaNavigation;
   function seedFor(code,round) {
     let value=0;
     for(const c of code) value=(Math.imul(31,value)+c.charCodeAt(0))>>>0;
@@ -16,7 +17,7 @@ const ArenaSpawns=(()=>{
     n=Math.imul(n^(n>>>16),0x45d9f3b);
     return ((n^(n>>>16))>>>0)/4294967296;
   }
-  function prepare(layout) {
+  function prepare(layout,world) {
     const {cx,cz,pads,walker}=layout;
     const ground=(x,z)=>{
       const y=walker.floor([x,z]);
@@ -71,12 +72,58 @@ const ArenaSpawns=(()=>{
     }
     const safe=pads.flatMap(([x,z],i)=>i>=originalSize || ground(x,z)?[i]:[]);
     const candidates=[...new Set([...edges,...safe.filter(i=>i<originalSize),...ring])];
-    return {lanes,ring,teams,candidates,safe};
+    const plan=world.spawnPlan;
+    if(!plan)return {lanes,ring,teams,candidates,safe,nav:plan===null?null:navigation.build(world,walker,cx,cz)};
+    const {x0,z0,width,height,step,runs,sites}=plan;
+    const wall=new Uint8Array(width*height);
+    let k=0,blocked=1;
+    for(const count of runs) {
+      if(blocked)wall.fill(1,k,k+count);
+      k+=count;blocked^=1;
+    }
+    const nav={x0,z0,width,height,step,wall};
+    const point=i=>[x0+i%width*step,z0+Math.floor(i/width)*step];
+    const ids=new Int32Array(wall.length).fill(-1),base=pads.length;
+    for(const i of sites) {
+      ids[i]=pads.length;
+      pads.push(point(i));
+    }
+    const cache=[];
+    function area(index) {
+      const item=plan.areas[index];
+      if(!item)return null;
+      if(cache[index])return cache[index];
+      function place(cell) {
+        const [x,z]=point(cell);
+        return {x,z,y:walker.floor([x,z])};
+      }
+      const starts=item.starts.map(cell=>ids[cell]);
+      const goals=item.goals.map(place);
+      const supplies=item.cases.map((cell,id)=>({...place(cell),id,kind:id&2?'ammo':'shield'}));
+      const [a,b]=starts;
+      const x=(pads[a][0]+pads[b][0])/2,z=(pads[a][1]+pads[b][1])/2;
+      return cache[index]={index,starts,goals,supplies,x,z};
+    }
+    // Shared temporary arrays hold no match state. Each query fills a
+    // fresh field even when multiple rooms use this same map in one Worker.
+    const query={queue:new Int32Array(wall.length),steps:new Uint16Array(wall.length)};
+    return {lanes,ring,teams,candidates,safe,nav,base,ids,area,query,plan};
   }
-  function opening(layout,roster,team,seed) {
+  function roundArea(layout,mode,seed,saved) {
+    const {area,plan}=layout.spawns;
+    if(!plan || !seed)return null;
+    if(saved)return area(saved.area);
+    const [first,count]=plan.ranges[mode==='collect'?'teams':mode];
+    return area(first+seed%count);
+  }
+  function opening(layout,roster,team,seed,area) {
     const {lanes,ring,teams}=layout.spawns;
     const result=Array.from({length:Math.max(...roster)+1},(_,i)=>i);
     for (const [n,id] of roster.entries()) {
+      if(area) {
+        result[id]=area.starts[n];
+        continue;
+      }
       let pad=(team?layout.split:0)+n;
       if(seed && team && teams.length>=8) {
         // Start each side in one of four spaced columns. Rotate who gets
@@ -94,7 +141,169 @@ const ArenaSpawns=(()=>{
     return result;
   }
 
-  function choose(layout,world,players,slot,lastPad,history,markers,tick,seed,sight) {
+  // Use a walkable route back to the action, never just straight-line
+  // proximity. A building or a fenced courtyard can add a very long detour.
+  function chooseCampus(layout,world,players,slot,lastPad,history,markers,tick,seed,sight,area,danger) {
+    const {walker,pads,spawns}=layout,{nav,ids,query}=spawns;
+    const old=players[slot],priority=seed+slot*331+old.deaths*397+tick*11;
+    const occupied=[],rivals=[],friends=[];
+    for(const p of players) {
+      if(!p || p===old || p.respawn || !p.hp)continue;
+      occupied.push(p);
+      if(!p.away)(old.team<0 || p.team!==old.team?rivals:friends).push(p);
+    }
+    const {zones,flags,badges}=markers;
+    const sq=(a,b)=>(a.x-b.x)**2+(a.z-b.z)**2;
+    // Weight nearby activity without permanently following a single player.
+    // On a wipe, the first returning player leads a new rotation, then each
+    // additional seat immediately sees the already reserved positions.
+    const near=(list,point)=>list.reduce((a,b)=>sq(a,point)<=sq(b,point)?a:b);
+    let focus=old;
+    if(flags.length)focus=area?.goals[old.team]||flags[old.team];
+    else if(zones.length)focus=near(zones,old);
+    else if(rivals.length) {
+      const pick=noise(priority+18);
+      focus=pick<.53 ? near(rivals,old) : rivals[Math.floor(noise(priority+41)*rivals.length)];
+    } else if(friends.length)focus=near(friends,old);
+    const path=navigation.distances(nav,focus,84,query.steps,query.queue);
+    const {queue}=query,step=nav.step;
+    const [lx,lz]=pads[lastPad]||[old.x,old.z];
+    let best=-Infinity,selected=-1;
+    function rank(cell,backup=false) {
+      const i=ids[cell];
+      if(i<0 || i===lastPad)return;
+      const [x,z]=pads[i],distance=q=>(x-q.x)**2+(z-q.z)**2;
+      const dead=distance(old),last=(lx-x)**2+(lz-z)**2;
+      if(dead<24**2 || last<23**2)return;
+      let gap=Infinity,nearest=Infinity,ally=Infinity;
+      for(const p of occupied) {
+        const d=distance(p);
+        if(d<16**2)return;
+        gap=Math.min(gap,d);
+      }
+      for(const p of rivals) {
+        const d=Math.min(distance(p),(x-p.x-p.vx*.33)**2+(z-p.z-p.vz*.33)**2);
+        if(d<38**2)return;
+        nearest=Math.min(nearest,d);
+      }
+      for(const p of friends)ally=Math.min(ally,distance(p));
+      if((area?.supplies||layout.supplies).some(q=>distance(q)<10**2) ||
+          zones.some(q=>distance(q)<(q.radius+4)**2) ||
+          flags.some(q=>distance(q)<15**2) ||
+          badges.some(q=>distance(q)<10**2) ||
+          area?.goals.some(q=>distance(q)<(flags.length?16:zones.length===1?23:18)**2) ||
+          danger.some(g=>distance(g)<g.radius**2))return;
+      // Randomize the ideal distance as well as the winning point. Bounded
+      // noise lets several similarly good exits share successive spawns.
+      const walk=path[cell]*step;
+      const target=flags.length?57:zones.length?83:98+noise(priority+54)*69;
+      let score=38*noise(priority+i*47)-Math.abs(walk-target)*.27-
+        Math.max(0,walk-(zones.length||flags.length?153:210))*.74;
+      score+=Math.min(Math.sqrt(gap),53)*.29+Math.min(Math.sqrt(nearest),91)*.48+
+        Math.min(Math.sqrt(dead),87)*.25+Math.min(Math.sqrt(last),100)*.27;
+      if(friends.length)score-=Math.max(0,Math.sqrt(ally)-104)*.13;
+      if(flags.length) {
+        // Stay on our side of the line between bases, even if a flag moves.
+        const other=area?.goals[1-old.team]||flags[1-old.team];
+        score-=Math.max(0,Math.sqrt(distance(focus))-Math.sqrt(distance(other))+12)*1.2;
+      }
+      if(score<=best)return;
+      for(let j=history.length-1;j>=0;j--) {
+        const [used,when,who,dx,dz]=history[j],age=tick-when;
+        if(age>2700)break;
+        const [ux,uz]=pads[used],d=(x-ux)**2+(z-uz)**2;
+        if(!backup && who===slot && (used===i || age<900 && d<26**2))return;
+        if(d<66**2)score-=(1-Math.sqrt(d)/66)*(who===slot?138:44)*(1-age/3000);
+        if(dx!==undefined && age<1050 && (dx-x)**2+(dz-z)**2<42**2)score-=34*(1-age/1050);
+        if(score<=best)return;
+      }
+      let y;
+      // Visibility only lowers the score. Cache per enemy and candidate
+      // for the entire wave, never across movement or independent rooms.
+      for(const p of rivals) {
+        let costs=sight.get(p);
+        if(!costs)sight.set(p,costs=new Map());
+        let cost=costs.get(i);
+        if(cost===undefined) {
+          y??=walker.floor([x,z])+world.eye;
+          const dx=x-p.x,dy=y-p.y,dz=z-p.z,dist=Math.hypot(dx,dy,dz);
+          const ray=[dx/dist,dy/dist,dz/dist];
+          const facing=(Math.sin(p.yaw)*dx-Math.cos(p.yaw)*dz)/dist;
+          const line=trace(walker,world,p,ray,dist);
+          cost=line<dist-1 ? 0 :
+            34+Math.max(0,1-dist/170)*23+Math.max(0,facing-.18)*98*(1+p.ads*.55);
+          costs.set(i,cost);
+        }
+        score-=cost;
+        if(score<=best)return;
+      }
+      best=score;selected=i;
+    }
+    // Stratified sampling changes the candidate set every life. Only scan
+    // the full reachable pool in unusually crowded or hazardous situations.
+    let n=0;
+    while(n<queue.length && queue[n]!==-1)n++;
+    const stride=Math.max(1,Math.floor(n/240));
+    for(let j=0;j<n;j+=stride) {
+      const k=j+Math.floor(noise(priority+31*j)*Math.min(stride,n-j));
+      rank(queue[k]);
+    }
+    if(selected<0)for(let j=0;j<n;j++)rank(queue[j],true);
+    if(selected<0) {
+      // A complete local blockade still cannot force an overlap. Widen
+      // the path budget instead of dropping the physical safety checks.
+      navigation.distances(nav,focus,65534,query.steps,queue);
+      for(const cell of queue) {
+        if(cell<0)break;
+        rank(cell,true);
+      }
+    }
+    return selected;
+  }
+
+  // Keep a direct view of the closest opponent if there's enough space to
+  // run. When behind cover, turn toward a viable way around it instead.
+  function exitYaw(layout,me,other) {
+    const yaw=Math.atan2(other.x-me.x,me.z-other.z);
+    const {walker,spawns:{nav,query}}=layout;
+    if(!query)return yaw;
+    function reach(angle) {
+      const dx=Math.sin(angle),dz=-Math.cos(angle);
+      // A little extra clearance between samples protects thin corners.
+      for(let d=2;d<=14;d+=2)
+        if(!walker.clearAtLeast([me.x+dx*d,me.z+dz*d],.23))return d-2;
+      return 14;
+    }
+    const direct=reach(yaw);
+    if(direct===14)return yaw;
+    const field=navigation.distances(nav,other,84,query.steps,query.queue);
+    const start=field[navigation.cell(nav,me)];
+    let best=direct*7,choice=yaw;
+    for(let i=1;i<=8;i++)for(const sign of [-1,1]) {
+      const angle=yaw+sign*i*Math.PI/8;
+      const len=reach(angle);
+      if(len*7-i*2+5<=best)continue;
+      const x=me.x+Math.sin(angle)*len,z=me.z-Math.cos(angle)*len;
+      const end=field[navigation.cell(nav,{x,z})];
+      const progress=Math.max(-5,Math.min(5,start-end));
+      const score=len*7-i*2+progress;
+      if(score>best){best=score;choice=angle;}
+    }
+    // A narrow corner can sit between two of the coarse directions.
+    // Refine locally first to avoid sending the player away from the fight.
+    if(reach(choice)<14) {
+      for(const fraction of [1,-1,2,-2,3,-3]) {
+        const angle=choice+fraction*Math.PI/32;
+        if(reach(angle)===14){choice=angle;break;}
+      }
+    }
+    return Math.atan2(Math.sin(choice),Math.cos(choice));
+  }
+  function choose(layout,world,players,slot,lastPad,history,markers,tick,seed,sight,area,danger=[]) {
+    if(layout.spawns.plan) {
+      const candidate=chooseCampus(layout,world,players,slot,lastPad,history,markers,tick,seed,sight,area,danger);
+      if(candidate>=0)return candidate;
+    }
     const {walker,pads,cx,cz,spawns}=layout,old=players[slot];
     const rivals=[],occupied=[];
     for(const p of players) {
@@ -166,6 +375,6 @@ const ArenaSpawns=(()=>{
     }
     return selected<0?lastPad:selected;
   }
-  return {prepare,opening,choose,seedFor};
+  return {prepare,roundArea,opening,choose,exitYaw,seedFor};
 })();
 if(typeof module!=='undefined')module.exports=ArenaSpawns;
