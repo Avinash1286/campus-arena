@@ -179,3 +179,48 @@ test('aiming centers the first-person sight and lines up the right eye with the 
     }
   }
 });
+
+test('the four sight glasses stay on the shot ray across aspect ratios, recoil and sprint recovery',()=>{
+  for (const [weapon,power,radius] of [[0,1.5,.17],[1,1.25,.145],[3,6,.37],[5,2,.18]]) {
+    assert.equal(ArenaGame.WEAPONS[weapon].zoom,power);
+    const {optic,glass}=ArenaGear.designs[weapon];
+    const p={...ArenaGame.freshArms(weapon),ads:1};
+    const fx={id:0,steps:[{sprint:.61}],now:1010,elapsed:1010,flashes:[997],
+      bob:.93,swayX:-.107,swayY:.13,land:.41,throws:[210]};
+    for(const aspect of [9/16,1,16/9,21/9]) {
+      const label=ArenaGame.WEAPONS[weapon].name+' at '+aspect;
+      const tips=[];
+      for (const kick of [0,.4,1.5,2.1]) {
+        const o=ArenaPose.optic(p,{...fx,kick},aspect);
+        const [x,y,z]=point(o.rig.gun[0],[0,optic,glass.rear]);
+        const [u,v]=o.rig.focal;
+        const unit=Math.min(1,aspect);
+        const projected=(v/z)*glass.bore/(2*unit);
+        assert.equal(o.amount,1);
+        assert.equal(o.peripheral,1);
+        assert.equal(o.square,weapon===1);
+        assert.ok(Math.hypot(x,y,o.x,o.y)<1e-8 && z>.5,label+' off axis');
+        assert.ok(Math.abs(o.radius-radius)<1e-8 && Math.abs(projected-radius)<1e-8,label+' radius');
+        assert.ok(Math.abs(u*aspect-v)<1e-8,label+' stretched');
+        tips.push(o.rig.tip);
+      }
+      assert.ok(distance(tips[0],tips.at(-1))>.01,label+' lost all physical recoil');
+      let previous=0;
+      for(let i=45;i<=100;i++) {
+        const ads=i/100;
+        const o=ArenaPose.optic({...p,ads},{...fx,kick:1},aspect);
+        assert.ok(o.amount>previous && o.amount<=1 && o.radius>0,label+' discontinuous power');
+        assert.ok(Math.max(Math.abs(o.x),Math.abs(o.y))+o.radius<.5,label+' outside viewport');
+        previous=o.amount;
+      }
+    }
+  }
+});
+
+test('the glass pass stops when unscoped, using iron sights, in third person or respawning',()=>{
+  const p={...ArenaGame.freshArms(3),ads:1};
+  const fx={id:0,kick:0,steps:[],flashes:[],elapsed:123,now:321,bob:0,swayX:0,swayY:0};
+  for (const patch of [{weapon:2},{weapon:4},{ads:0},{ads:.44},{respawn:10}])
+    assert.equal(ArenaPose.optic({...p,...patch},fx,16/9),null);
+  assert.equal(ArenaPose.optic(p,{...fx,third:true,view:{distance:9}},16/9),null);
+});

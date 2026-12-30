@@ -55,6 +55,8 @@ If a connection drops, return in the same tab. The server holds your seat for 20
 
 The six slots hold the Kestrel carbine, Swift SMG, Breaker pump shotgun, Lynx marksman rifle, Finch pistol and Bison light machine gun. Magazines retain their own ammo when switching. Empty weapons reload automatically. Use headphones to tell which direction shots, footsteps, reloads and grenade bounces come from. Crouching quiets footsteps.
 
+For the longest sight, select **4** for the Lynx and hold the right mouse button or tap Aim. The 6× view is confined to the glass. Watch the ground outside the scope for movement. Kestrel has 1.5×, Swift 1.25× and Bison 2×. All four bring you up to the eyepiece from either camera, then return to your chosen view when you stop aiming. Breaker and Finch have iron sights.
+
 Phones require landscape. The game requests fullscreen and orientation lock on entry. Where a browser or device denies those requests, rotate manually to use the full available browser area. Keep **Graphics** set to **Auto** for adaptive resolution and automatic Lite fallback. **3D** uses WebGL 2, **Native** targets the display resolution within GPU limits, and **Lite** uses a reduced campus mesh with software depth testing. A simpler canvas fallback supports browsers without WebAssembly. Collision heights and hit regions approximate the visible geometry.
 
 ## Local play
@@ -90,7 +92,7 @@ On Windows use `py -3.11 -m venv .venv` and `.venv\Scripts\python.exe -m pip ins
 - `npm run build -- walk game` refreshes both existing modes after a UI or rendering change.
 - `npm test` checks the tracked files, server, generated menu, attribution, walking rules, duel simulation, WebSockets and the hosted room protocol. Run `npm run test:game` and `npm run test:walk` for additional browser suites on a machine with a GPU.
 - `npm run test:arena:browser` checks desktop, touch, invite links, reconnects, eight browser guests and the sound bank. Use a local Chromium executable. Set `CHROMIUM` to its path if needed.
-- `npm run test:arena:webgl` draws the full 3D scene with Chromium's software WebGL backend. It checks first-person hands, the shoulder camera and indirect light.
+- `npm run test:arena:webgl` draws the full 3D scene with Chromium's software WebGL backend. It checks first-person hands, the shoulder camera and indirect light. It also compares the Lynx glass to a separate 6× reference render and checks that the surroundings stay at 1×.
 - `npm run bench:arena` simulates eight clients at several latency and jitter levels. The output measures the simulation and transport, independently of graphics performance.
 - `npm run art:arena` uses Chromium to bake Lite weapon and character sprites after a model change. Rebuild the arena to serve the new sprites.
 - `npm run art:loadout` renders the starting-weapon images with Blender from the same weapon meshes.

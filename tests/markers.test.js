@@ -10,15 +10,22 @@ const create=runInNewContext(readFileSync(require.resolve('../src/arena/markers.
 
 // Record CSS-space markers, keeping canvas transforms separate from the HUD.
 function hud(width,height,controls={}) {
-  const noop=()=>{},pins=[],text=[],clears=[],stack=[],fills=[],paths=[];
-  let x=0,y=0,transform,reads=0;
-  const ctx={beginPath:noop,closePath:noop,stroke:noop,moveTo:noop,lineTo:noop,
+  const noop=()=>{},pins=[],text=[],clears=[],stack=[],fills=[],paths=[],strokes=[];
+  let x=0,y=0,transform,reads=0,path=[],clips=[];
+  const ctx={beginPath(){path=[];},closePath:noop,
+    moveTo(a,b){path.push(['move',x+a,y+b]);},lineTo(a,b){path.push(['line',x+a,y+b]);},
+    rect(...args){path.push(['rect',...args]);},roundRect(...args){path.push(['roundRect',...args]);},
+    arc(a,b,r){path.push(['arc',x+a,y+b,r]);},
+    clip(rule){clips=[...clips,{path,rule}];},
+    stroke(){
+      if(path.length===1 && path[0][0]==='arc')pins.push({x:path[0][1],y:path[0][2],r:path[0][3]+1});
+      else strokes.push({path,clips});
+    },
     fill(){paths.push({x,y,color:this.fillStyle});},
     fillRect(a,b,w,h){fills.push({x:x+a+w/2,y:y+b+h/2,w,h,color:this.fillStyle});},
     rotate:noop,strokeText:noop,measureText:name=>({width:name.length*8}),
-    save(){stack.push([x,y]);},restore(){[x,y]=stack.pop();},translate(a,b){x+=a;y+=b;},
+    save(){stack.push([x,y,clips]);},restore(){[x,y,clips]=stack.pop();},translate(a,b){x+=a;y+=b;},
     setTransform(...args){transform=args;},clearRect(...args){clears.push([transform,args]);},
-    arc(a,b,r){pins.push({x:x+a,y:y+b,r:r+1});},
     fillText(name,a,b){text.push({name,x:x+a,y:y+b});}};
   const canvas={clientWidth:width,clientHeight:height,getContext:()=>ctx,
     ownerDocument:{getElementById(id) {
@@ -31,16 +38,16 @@ function hud(width,height,controls={}) {
   const markers=create(canvas);
   const players=Array.from({length:8},(_,i)=>({x:0,y:10,z:i?-45:0,team:i%2,yaw:0,pitch:0}));
   const peers=players.map((_,i)=>({name:'LongPlayerName'+i}));
-  function draw(mode,goals,quality='3d',marks=[]) {
-    pins.length=text.length=fills.length=paths.length=0;
-    const fx={id:0,view:players[0],zoom:1,elapsed:0,marks};
+  function draw(mode,goals,quality='3d',marks=[],options={}) {
+    pins.length=text.length=fills.length=paths.length=strokes.length=0;
+    const fx={id:0,view:players[0],zoom:1,elapsed:0,marks,...options};
     const objectives={zones:[],flags:[],badges:[],...goals};
     const teamScores=mode==='solo'?null:[0,0];
     return markers.draw(players[0],players,fx,{mode,teamScores,objectives,tick:60},peers,quality);
   }
   const radar=(goals,supplies,marks)=>markers.radar(ctx,players[0],goals,supplies,marks);
   const bearing=(yaw,marks=[])=>markers.bearing({width:400,height:44,getContext:()=>ctx},yaw,marks,players[0]);
-  return {draw,canvas,players,pins,text,clears,fills,paths,reads:()=>reads,radar,bearing};
+  return {draw,canvas,players,pins,text,clears,fills,paths,strokes,reads:()=>reads,radar,bearing};
 }
 const posts=(x,z)=>[-1,0,1].map((i,j)=>({x:x+15*i,z:z+28*i,y:0,radius:14,label:'ABC'[j],owner:-1}));
 const apart=(a,b)=>Math.abs(a.x-b.x)>=a.r+b.r || Math.abs(a.y-b.y)>=a.r+b.r;
@@ -191,4 +198,87 @@ test('world pings yield to the compass, throw button and crosshair on a notched 
   assert.ok(!h.fills.some(f=>f.color==='#7feaff'));
   h.draw('solo',{},'lite',marks);
   assert.equal(h.fills.length,0);
+});
+
+const round={x:0,y:0,radius:.18,square:false,amount:1,peripheral:1};
+const pings=h=>h.fills.filter(f=>f.color==='#7feaff');
+const near=(a,b)=>assert.ok(Math.abs(a-b)<.002,`${a} should be near ${b}`);
+for(const quality of ['lite','3d']) {
+  test(`${quality} pings follow the two views and disappear in the blind band and housing`,()=>{
+    const h=hud(1280,720),f=720*(quality==='lite'?.675:.6975);
+    h.players.length=1;
+    const at=(x,y=0)=>({x:100*x/f,y:7.7-100*y/f,z:-100});
+    // 40 is visible at 2x. 86 is hidden behind the magnified image,
+    // 147 is on the bezel, and the low central mark is behind the stock.
+    const marks=[at(40),at(86),at(147),at(250),at(0,205)];
+    h.draw('teams',{},quality,marks,{zoom:2,optic:round});
+    const hits=pings(h);
+    assert.equal(hits.length,2);
+    const a=hits[0].x;
+    near(quality==='lite'?a:a*(1-.0185*(a/(round.radius*720))**4),80);
+    near(hits[1].x,250);
+    assert.ok(hits.every(p=>Math.abs(p.y)<.001));
+  });
+}
+
+test('a raised square sight shows a corner that a circular sight blocks',()=>{
+  const h=hud(1600,800),f=800*.675;
+  h.players.length=1;
+  const optic={...round,x:.07,y:-.02,radius:.145,square:true};
+  const mark={x:112*20/f,y:7.7-54.4*20/f,z:-20};
+  h.draw('teams',{},'lite',[mark],{zoom:1.25,optic});
+  assert.equal(pings(h).length,1);
+  near(pings(h)[0].x,140);near(pings(h)[0].y,68);
+  h.draw('teams',{},'lite',[mark],{zoom:1.25,optic:{...optic,square:false}});
+  assert.equal(pings(h).length,0);
+});
+
+test('the rim hides only the optional distance and unplaceable labels reserve no space',()=>{
+  const h=hud(1280,720),k=100/(720*.675);
+  h.players.length=1;
+  const flags=[55.5,86].map((x,team)=>({x:x*k,y:0,z:-100,team,home:true,carrier:-1}));
+  h.draw('flags',{flags},'lite',[],{zoom:2,optic:round});
+  assert.deepEqual(h.text.map(t=>t.name),['⚑']);
+  near(h.pins[0].x,111);
+  const badges=[63,56].map(x=>({x:x*k,y:6.6,z:-100,team:1}));
+  h.draw('collect',{badges},'lite',[],{zoom:2,optic:round});
+  assert.equal(h.pins.length,1);
+  near(h.pins[0].x,112);
+  h.draw('teams',{},'3d',[{x:40*k,y:7.7,z:-100}],{zoom:1.02,optic:{...round,amount:.02}});
+  assert.equal(pings(h).length,0,'a dark lens should not reveal the marker behind it');
+});
+
+test('ally arrows and badge pins follow the same aperture without names crossing its rim',()=>{
+  const h=hud(1280,720),k=100/(720*.675);
+  for(const [i,x] of [[2,45],[4,85],[6,240]])Object.assign(h.players[i],{x:k*x,y:7.67,z:-100});
+  const badges=[35,95,225].map(x=>({x:-x*k,y:6.6,z:-100,team:1}));
+  h.draw('collect',{badges},'lite',[],{zoom:2,optic:round});
+  assert.equal(h.pins.length,2);
+  near(h.pins[0].x,-70);near(h.pins[1].x,-225);
+  assert.equal(h.strokes.length,2);
+  near(h.strokes[0].path[2][1],90);near(h.strokes[1].path[2][1],240);
+  assert.deepEqual(h.text.map(t=>t.name),['+','+','LongPlayerName6']);
+});
+
+test('Lite draws a continuous capture ring per clipped view without joining the two',()=>{
+  const h=hud(1280,720),zones=[{x:0,y:0,z:-90,radius:25,owner:0,label:'A'}];
+  h.players.length=1;
+  for(const square of [false,true]) {
+    const optic={...round,x:.03,y:-.02,square};
+    h.draw('posts',{zones},'lite',[],{zoom:1.5,optic});
+    assert.equal(h.strokes.length,2);
+    const [outer,inner]=h.strokes;
+    assert.equal(outer.clips[0].rule,'evenodd');
+    assert.equal(outer.clips[0].path[0][0],'rect');
+    assert.equal(inner.clips.length,1);
+    assert.equal(inner.clips[0].path.at(-1)[0],square?'roundRect':'arc');
+    assert.equal(inner.path.length,45);
+    for(const [i,p] of outer.path.entries()) {
+      near(inner.path[i][1],p[1]*1.5);
+      near(inner.path[i][2],p[2]*1.5);
+    }
+  }
+  h.draw('posts',{zones},'lite');
+  assert.equal(h.strokes.length,1);
+  assert.equal(h.strokes[0].clips.length,0);
 });

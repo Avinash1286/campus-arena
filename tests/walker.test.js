@@ -43,6 +43,13 @@ for (const p of world.places) assert(walker.clear(p.at) > 0, p.name + ' starts i
   let up = [424,764];
   for (let i=0;i<85;i++) up = walker.move(up,0,1);
   assert(up[1] > 848 && walker.floor(up) > 6, 'ramp cannot be climbed');
+  // Cross the narrow strip beside the western wall and return on the same landing.
+  let landing = [420,850];
+  const height = walker.floor(landing);
+  for (const dir of [-1,1]) for (let i=0;i<23;i++) {
+    landing = walker.move(landing,dir*.25,0);
+    assert.equal(walker.floor(landing), height, 'gap in the green gate ramp at '+landing);
+  }
   for (let i=0;i<30;i++) up = walker.move(up,0,1);
   assert(up[1] < 858, 'the green gate at the ramp is not closed');
   console.log('PASS bike parking aisle, entry, B Block lane, ramp and solid bikes');

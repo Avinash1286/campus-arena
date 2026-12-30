@@ -655,6 +655,89 @@ async function createRenderer(canvas,quality='auto') {
 
   const maxBuffer=gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
   const actor=createModels(gl,{program,resource,view,lighting,setLighting},meshes);
+  // The optic has a separate square camera at the eye. Clip its frustum
+  // to the rear glass instead of zooming the entire canvas. Both views
+  // share this frame's player poses, lighting, scene and shadow textures.
+  const lens=program(`
+    uniform vec2 centre,extent;
+    out vec2 lensUV;
+    void main(){
+      vec2 p=vec2(gl_VertexID==1?3.:-1.,gl_VertexID==2?3.:-1.);
+      lensUV=p;
+      gl_Position=vec4(centre+extent*p,0.,1.);
+    }`,`
+    uniform sampler2D opticalImage;
+    uniform vec4 windowInGlass;
+    uniform float power,rectangular,coating;
+    in vec2 lensUV;
+    out vec4 pixel;
+    void main(){
+      vec2 q=lensUV*1.04;
+      float r=length(q);
+      if(rectangular>.5) {
+        // Distance from the axis to a rounded square. The flat edge
+        // must reach exactly 1 so no pixels escape the sight window.
+        const float straight=.868;
+        vec2 a=abs(q)-straight;
+        r=length(max(a,0.))+min(max(a.x,a.y),0.)+straight;
+      }
+      if(r>1.039)discard;
+      // The image remains centred on the actual shot ray as the weapon is
+      // raised. Optical distortion falls to zero near the aiming point.
+      vec2 axis=q*windowInGlass.z+windowInGlass.xy;
+      float edge=r*r;
+      vec2 at=axis*(1.-.0185*edge*edge)+.5;
+      vec3 image=texture(opticalImage,at*windowInGlass.w).rgb;
+      float rim=smoothstep(.73,1.,r);
+      image*=mix(vec3(1.),vec3(.925,1.,1.028),.5+.4*edge);
+      image*=1.-.038*edge-.39*rim*rim;
+      float glint=smoothstep(.43,.99,dot(q,vec2(-.638,.77)));
+      image+=vec3(.035,.122,.169)*glint*(.36+.64*rim);
+      image+=vec3(.111,.062,.144)*smoothstep(.61,1.,-q.y)*edge;
+      float reflection=.09+.28*max(0.,dot(q,vec2(-.79,.61)))+.069*max(0.,-q.y);
+      vec3 steel=vec3(.148,.185,.215)*reflection;
+      float groove=smoothstep(.993,1.,r)*(1.-smoothstep(1.003,1.011,r));
+      steel+=vec3(.42,.54,.58)*groove*(.12+glint);
+      steel+=vec3(.095,.132,.148)*smoothstep(1.025,1.037,r)*(.15+glint);
+      image=mix(image,steel,smoothstep(.989,1.001,r));
+      // Briefly catch the muzzle light on the coating.
+      image+=vec3(.31,.143,.042)*power*(.31+.47*edge);
+      image=mix(vec3(.032,.067,.084)+vec3(.061,.13,.174)*glint,image,coating);
+      pixel=vec4(image,1.);
+    }`);
+  // Size the texture once per WebGL context. During a raise or recoil the
+  // used viewport can shrink, avoiding any allocation on the input path.
+  const lensSize=Math.min(maxBuffer,gl.getParameter(gl.MAX_TEXTURE_SIZE),handheld?672:quality==='native'?1640:1152,
+    Math.max(320,Math.ceil(Math.min(canvas.clientWidth||innerWidth,canvas.clientHeight||innerHeight)*
+      (devicePixelRatio||1)*.92/64)*64));
+  const glass=tex(7,gl.TEXTURE_2D);
+  for (const t of [gl.TEXTURE_WRAP_S,gl.TEXTURE_WRAP_T])gl.texParameteri(gl.TEXTURE_2D,t,gl.CLAMP_TO_EDGE);
+  gl.texStorage2D(gl.TEXTURE_2D,1,gl.RGBA8,lensSize,lensSize);
+  const glassDepth=resource('Renderbuffer'),through=resource('Framebuffer');
+  gl.bindRenderbuffer(gl.RENDERBUFFER,glassDepth);
+  gl.renderbufferStorage(gl.RENDERBUFFER,gl.DEPTH_COMPONENT24,lensSize,lensSize);
+  gl.bindFramebuffer(gl.FRAMEBUFFER,through);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER,gl.COLOR_ATTACHMENT0,gl.TEXTURE_2D,glass,0);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER,gl.DEPTH_ATTACHMENT,gl.RENDERBUFFER,glassDepth);
+  if(gl.checkFramebufferStatus(gl.FRAMEBUFFER)!==gl.FRAMEBUFFER_COMPLETE){
+    dispose();throw Error('Optical sight buffer unavailable');
+  }
+  gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  gl.useProgram(lens.p);gl.uniform1i(lens.at('opticalImage'),7);
+  function showGlass(o,span,portion,w,h,fire) {
+    const unit=Math.min(w,h);
+    gl.disable(gl.DEPTH_TEST);
+    gl.useProgram(lens.p);
+    gl.bindVertexArray(null);
+    gl.uniform2f(lens.at('centre'),2*o.x*unit/w,-2*o.y*unit/h);
+    gl.uniform2f(lens.at('extent'),2.08*o.radius*unit/w,2.08*o.radius*unit/h);
+    gl.uniform4f(lens.at('windowInGlass'),o.x/span,-o.y/span,o.radius/span,portion);
+    gl.uniform1f(lens.at('power'),fire);
+    gl.uniform1f(lens.at('coating'),Math.min(1,o.amount*4.6));
+    gl.uniform1f(lens.at('rectangular'),+o.square);
+    gl.drawArrays(gl.TRIANGLES,0,3);
+    gl.enable(gl.DEPTH_TEST);
+  }
   const floorShadows=new Float32Array(32);
   function frame(yaw,pitch) {
     const s=Math.sin(yaw),c=Math.cos(yaw),u=Math.sin(pitch),v=Math.cos(pitch);
@@ -699,15 +782,9 @@ async function createRenderer(canvas,quality='auto') {
     gl.disable(gl.POLYGON_OFFSET_FILL);
     gl.bindFramebuffer(gl.FRAMEBUFFER,null);
     gl.viewport(0,0,W,H);gl.clear(gl.DEPTH_BUFFER_BIT);
-    const fy=1.395*Math.max(.66,Math.min(1,w/h))*fx.zoom,fX=fy*h/w;
+    const unitFocal=1.395*Math.max(.66,Math.min(1,w/h));
     const flash=[me.x+basis[6]*4,me.y-.8+basis[7]*4,me.z+basis[8]*4,fx.fire];
-    for(const shader of [sky,scene]) {
-      gl.useProgram(shader.p);
-      gl.uniform3fv(shader.at('eye'),eye);
-      gl.uniformMatrix3fv(shader.at('basis'),false,basis);
-      gl.uniform2f(shader.at('focal'),fX,fy);
-      gl.uniform4fv(shader.at('flashPoint'),flash);
-    }
+    gl.useProgram(scene.p);
     let n=0;
     for (const p of players) if (p && !p.away && !p.respawn && n<8) {
       floorShadows.set([p.x,p.y-10+3.25*p.crouch,p.z,10.5-3.25*p.crouch],n++*4);
@@ -715,10 +792,35 @@ async function createRenderer(canvas,quality='auto') {
     gl.uniform3fv(scene.at('nearSun'),origin);
     gl.uniform4fv(scene.at('contact[0]'),floorShadows);
     gl.uniform1i(scene.at('count'),n);
-    drawCampus(eye,basis,fX,fy);
-    drawLeaves(eye,basis,fX,fy,flash,fx.elapsed);
-    gl.useProgram(sky.p);gl.bindVertexArray(null);gl.drawArrays(gl.TRIANGLES,0,3);
-    actor.draw(me,players,fx,{eye,basis,focal:[fX,fy],flash,aspect:w/h});
+    function pass(fx,fX,fy,objective) {
+      for(const shader of [sky,scene]) {
+        gl.useProgram(shader.p);
+        gl.uniform3fv(shader.at('eye'),eye);
+        gl.uniformMatrix3fv(shader.at('basis'),false,basis);
+        gl.uniform2f(shader.at('focal'),fX,fy);
+        gl.uniform4fv(shader.at('flashPoint'),flash);
+      }
+      drawCampus(eye,basis,fX,fy);
+      drawLeaves(eye,basis,fX,fy,flash,fx.elapsed);
+      gl.useProgram(sky.p);gl.bindVertexArray(null);gl.drawArrays(gl.TRIANGLES,0,3);
+      actor.draw(me,players,fx,{eye,basis,focal:[fX,fy],flash,aspect:w/h,objective});
+    }
+    const o=fx.optic,fy=unitFocal*(o?o.peripheral:fx.zoom);
+    pass(o?{...fx,zoom:o.peripheral}:fx,fy*h/w,fy,false);
+    if(o) {
+      // Include the centre of the viewport even while the glass is still
+      // off axis. The rendered pixels subtend the exact requested angle.
+      const span=2*(Math.max(Math.abs(o.x),Math.abs(o.y))+1.054*o.radius);
+      const power=unitFocal*h/Math.min(w,h)*fx.zoom/span;
+      const size=Math.min(lensSize,Math.max(96,Math.ceil(Math.min(W,H)*span*(fx.low?.8:1.17))));
+      gl.bindFramebuffer(gl.FRAMEBUFFER,through);
+      gl.viewport(0,0,size,size);
+      gl.clear(gl.DEPTH_BUFFER_BIT);
+      pass(fx,power,power,true);
+      gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+      gl.viewport(0,0,W,H);
+      showGlass(o,span,size/lensSize,w,h,fx.fire);
+    }
   }
   return {draw,dispose};
 }

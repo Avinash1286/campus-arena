@@ -77,7 +77,8 @@ function createArenaMarkers(canvas) {
     }
     return true;
   }
-  function place(boxes,x,y,w,h,inside) {
+  function place(boxes,x,y,w,h,inside,strict=false) {
+    if(strict && !inside(x,y))return null;
     const box={x,y,w,h};
     if(!free(boxes,x,y,w,h)) {
       let best=Infinity;
@@ -90,6 +91,7 @@ function createArenaMarkers(canvas) {
         tryAt(x,b.y-b.h-h-2);tryAt(x,b.y+b.h+h+2);
         tryAt(b.x-b.w-w-2,y);tryAt(b.x+b.w+w+2,y);
       }
+      if(strict && best===Infinity)return null;
     }
     boxes.push(box);
     return box;
@@ -181,24 +183,60 @@ function createArenaMarkers(canvas) {
     if(canvas.height!==Math.round(H*ratio))canvas.height=Math.round(H*ratio);
     g.setTransform(ratio,0,0,ratio,W*ratio/2,H*ratio/2);
     g.clearRect(-W/2,-H/2,W,H);
-    const {view}=fx;
-    const focal=fx.zoom*H*(quality==='lite'?.675:.6975)*Math.min(1,Math.max(.66,W/H));
+    const {view,optic}=fx,lite=quality==='lite';
+    const focal=H*(lite?.675:.6975)*Math.min(1,Math.max(lite?.62:.66,W/H));
+    const unit=Math.min(W,H),cx=(optic?.x||0)*unit,cy=(optic?.y||0)*unit;
+    const radius=(optic?.radius||0)*unit,square=optic?.square;
+    // The solid housing extends beyond the clear opening. Reserve the rim
+    // and the receiver below it so a label cannot sit on top of the gun.
+    const outer=radius*(square?1.34:me.weapon===3?1.17:1.28);
+    const stock=radius*(me.weapon===3?.42:.71);
+    function boreDistance(dx,dy,r) {
+      if(!square)return Math.hypot(dx,dy);
+      const flat=r*(lite?.86:.868);
+      return Math.min(dx,dy)>flat ? flat+Math.hypot(dx-flat,dy-flat) : Math.max(dx,dy);
+    }
+    function fits(through,x,y,w=0,h=0) {
+      if(!optic)return true;
+      const a=Math.abs(x-cx),b=Math.abs(y-cy);
+      if(through)return boreDistance(a+w,b+h,radius)<=radius-1;
+      if(y+h>=cy+radius && a-w<stock)return false;
+      return boreDistance(Math.max(0,a-w),Math.max(0,b-h),outer)>=outer+1;
+    }
     const c=Math.cos(view.yaw),s=Math.sin(view.yaw),u=Math.sin(view.pitch),v=Math.cos(view.pitch);
     const compact=H<=520 || W<=740;
     if(layout?.W!==W || layout.H!==H)layout=measure(W,H);
     const boxes=layout.boxes.filter(b=>!b.el || b.el.firstChild);
     const badgeBoxes=[];
-    function project(x,y,z,clamp=false) {
+    function project(x,y,z,clamp=false,ringZoom=0) {
       const dx=x-view.x,dz=z-view.z,dy=y-view.y,along=s*dx-c*dz;
       const d=dy*u+along*v;
       if(d<=.5 && !clamp)return null;
-      const px=(dx*c+dz*s)*focal/Math.max(.5,d);
-      const py=(along*u-dy*v)*focal/Math.max(.5,d);
+      const a=(dx*c+dz*s)*focal/Math.max(.5,d);
+      const b=(along*u-dy*v)*focal/Math.max(.5,d);
+      if(ringZoom)return {x:a*ringZoom,y:b*ringZoom};
       const horizontal=W/2-42,vertical=H/2-(compact?81:112);
-      if (d<=.5)return {x:(px>=0?1:-1)*horizontal,y:0,edge:true};
+      if (d<=.5)return {x:(a>=0?1:-1)*horizontal,y:0,edge:true};
+      let px=a*fx.zoom,py=b*fx.zoom,through=false;
+      if(optic) {
+        // Both views share the shot axis. The bore moves independently.
+        // Invert the WebGL coating's small radial distortion near its edge.
+        if(!lite)for(let i=0;i<2;i++) {
+          const r=boreDistance(Math.abs(px-cx),Math.abs(py-cy),radius)/radius;
+          if(r>=1)break;
+          const scale=fx.zoom/(1-.0185*r**4);
+          px=a*scale;py=b*scale;
+        }
+        // WebGL starts the raise with a dark reflection over the image.
+        through=(lite || optic.amount*4.6>=.5) && fits(true,px,py);
+        if(!through) {
+          px=a*optic.peripheral;py=b*optic.peripheral;
+          if(!fits(false,px,py))return null;
+        }
+      }
       const k=Math.max(1,Math.abs(px)/horizontal,Math.abs(py)/Math.max(vertical,40));
       if(k>1.4 && !clamp)return null;
-      return {x:clamp?px/k:px,y:clamp?py/k:py,edge:k>1};
+      return {x:clamp?px/k:px,y:clamp?py/k:py,edge:k>1,through};
     }
     function label(b,dy,name,tone,stick,r) {
       const screen=project(b.x,b.y+dy,b.z,stick);
@@ -206,18 +244,17 @@ function createArenaMarkers(canvas) {
       let {x,y}=screen;
       if (!stick && screen.edge) return;
       const dist=Math.hypot(b.x-me.x,b.z-me.z);
-      const distance=stick && dist>24 && !compact;
+      const distance=stick && dist>24 && !compact && fits(screen.through,x,y+7.5,21,r+8.5);
       const w=distance?21:r+1,h=r+1+(distance?7.5:0);
-      if(!stick) {
-        // A pile of badges should read as a single pickup, not fan out
-        // into a trail of false locations. Scoring badges get priority.
-        if(!free(badgeBoxes,x,y,w,h))return;
-        badgeBoxes.push({x,y,w,h});
-      }
+      // A pile of badges should read as a single pickup. Only a badge
+      // that actually fits in the view can hide the others.
+      if(!stick && !free(badgeBoxes,x,y,w,h))return;
       const left=layout.left+w,right=layout.right-w,top=layout.top+h,bottom=layout.bottom-h;
       const center=Math.max(top,Math.min(bottom,y+h-r-1));
       const box=place(boxes,Math.max(left,Math.min(right,x)),center,w,h,
-        (a,b)=>a>=left && a<=right && b>=top && b<=bottom);
+        (a,b)=>a>=left && a<=right && b>=top && b<=bottom && fits(screen.through,a,b,w,h),!!optic);
+      if(!box)return;
+      if(!stick)badgeBoxes.push({x,y,w,h});
       x=box.x;y=box.y-h+r+1;
       g.save();
       g.translate(x,y);
@@ -231,6 +268,40 @@ function createArenaMarkers(canvas) {
         g.fillText(text,0,r+9);
       }
       g.restore();
+    }
+    // A segment can cross the entire sight even when both endpoints lie
+    // outside it. Project the full ring into each clipped view separately.
+    function ring(b,through=false) {
+      let zoom=0;
+      if(optic) {
+        g.save();
+        zoom=through?fx.zoom:optic.peripheral;
+        const r=through?radius:outer;
+        g.beginPath();
+        if(!through)g.rect(-W/2,-H/2,W,H);
+        if(square) {
+          if(g.roundRect)g.roundRect(cx-r,cy-r,2*r,2*r,r*.14);
+          else g.rect(cx-r,cy-r,2*r,2*r);
+        } else {
+          g.moveTo(cx+r,cy);g.arc(cx,cy,r,0,TAU);
+        }
+        g.clip('evenodd');
+        if(!through) {
+          g.beginPath();g.rect(-W/2,-H/2,W,H);
+          g.rect(cx-stock,cy+radius,2*stock,H);g.clip('evenodd');
+        }
+      }
+      g.strokeStyle=color(b.owner);g.lineWidth=2.5;g.beginPath();
+      let started=false;
+      for(let j=0;j<=44;j++) {
+        const t=j*TAU/44,q=project(b.x+Math.cos(t)*b.radius,b.y+.35,b.z+Math.sin(t)*b.radius,false,zoom);
+        if(!q) {started=false;continue;}
+        if(started)g.lineTo(q.x,q.y);
+        else g.moveTo(q.x,q.y);
+        started=true;
+      }
+      g.stroke();
+      if(optic)g.restore();
     }
     const {zones,flags,badges,next}=match.objectives;
     const time=ms=>Math.max(0,Math.ceil(ms/60))+'s';
@@ -246,17 +317,9 @@ function createArenaMarkers(canvas) {
           'Capturing '+Math.floor(b.progress/1.2)+'%':b.owner===me.team?'Holding':'Capturing';
         status=action+' · '+b.label+(next?' · '+time(next-match.tick):'');
       }
-      if(quality==='lite') {
-        g.strokeStyle=color(b.owner);g.lineWidth=2.5;g.beginPath();
-        let started=false;
-        for(let j=0;j<=44;j++) {
-          const t=j*TAU/44,q=project(b.x+Math.cos(t)*b.radius,b.y+.35,b.z+Math.sin(t)*b.radius);
-          if(!q) {started=false;continue;}
-          if(started) g.lineTo(q.x,q.y);
-          else g.moveTo(q.x,q.y);
-          started=true;
-        }
-        g.stroke();
+      if(lite) {
+        ring(b);
+        if(optic)ring(b,true);
       }
       if (!within) label(b,12,b.label[0],color(b.owner),true,compact?10:13);
     }
@@ -283,7 +346,7 @@ function createArenaMarkers(canvas) {
       const {x,y}=screen;
       // Keep an ally's triangle when aiming at them. Only the optional
       // name needs to yield to the reticle (the first reserved box).
-      if(!free(boxes,x,y-3.5,7,4,1))continue;
+      if(!fits(screen.through,x,y-3.5,7,4) || !free(boxes,x,y-3.5,7,4,1))continue;
       boxes.push({x,y:y-3.5,w:7,h:4});
       g.fillStyle=color(me.team);g.strokeStyle='#17292f';g.lineWidth=2;
       g.beginPath();g.moveTo(x-6,y-7);g.lineTo(x+6,y-7);g.lineTo(x,y);g.closePath();g.stroke();g.fill();
@@ -292,7 +355,7 @@ function createArenaMarkers(canvas) {
         const name=peers[i]?.name||'Ally';
         const w=Math.min(104,g.measureText(name).width)/2+1;
         const cx=Math.min(layout.right-w,Math.max(layout.left+w,x));
-        if(!free(boxes,cx,y-17,w,7))continue;
+        if(!fits(screen.through,cx,y-17,w,7) || !free(boxes,cx,y-17,w,7))continue;
         boxes.push({x:cx,y:y-17,w,h:7});
         g.strokeText(name,cx,y-11,104);g.fillText(name,cx,y-11,104);
       }

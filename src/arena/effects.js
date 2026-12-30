@@ -176,10 +176,146 @@ const ArenaCases=(()=>{
   return {draw,paint};
 })();
 
+
+// Solid objectives share the same depth tests as hard cases. Draw the facing
+// side of each medal, with a metal edge so it is readable even edge-on.
+const ArenaTrophies=(()=>{
+  const {paint}=ArenaCases;
+  const palette=rgb=>Array.from({length:17},(_,n)=>paint(rgb,.62+n*.035));
+  const cloth=[palette(0xc3f848),palette(0xff8537)];
+  const steel=palette(0xbdcdd7),edge=palette(0x576978);
+  const dark=paint(0x12252e),seam=paint(0x25353e);
+  const level=x=>Math.max(0,Math.min(16,Math.round(x)));
+  const corners=[[-.78,-.61],[-.42,-1.026],[.42,-1.026],[.78,-.61],
+    [.78,.777],[.557,1.012],[-.557,1.012],[-.78,.777]];
+  function medal(item,ex,ey,ez,fx,emit) {
+    const t=fx.elapsed||0,turn=t*.0021+item.x,c=Math.cos(turn),s=Math.sin(turn);
+    const dx=ex-item.x,dz=ez-item.z,h=2.15+.39*Math.sin(t*.004);
+    const side=dx*c-dz*s>0?1:-1;
+    const near=dx*dx+dz*dz<86*86*fx.zoom*fx.zoom;
+    const color=cloth[item.team],lit=level(9+4*side*(-c-.51*s));
+    const point=(u,v,z)=>[u*s+z*c,h+v,u*c-z*s];
+    const face=(p,q,r,v,color)=>emit(item,[p,q,r,v],color);
+    const ring=(scale,z)=>corners.map(([x,y])=>point(x*scale,y*scale,z*side));
+    const a=ring(1,-.115),b=ring(1,.115),d=ring(.9,.193),e=ring(.75,.196);
+    for(let i=0;i<8;i++){
+      const j=(i+1)%8,k=level(lit*.4+1.5+5*Math.cos(turn+i*.79));
+      face(a[i],a[j],b[j],b[i],edge[k]);
+      face(b[i],b[j],d[j],d[i],steel[level(k+2)]);
+      face(d[i],d[j],e[j],e[i],color[lit]);
+    }
+    for(const [u,v,w,x] of [[0,1,2,3],[0,3,4,7],[7,4,5,6]])face(e[u],e[v],e[w],e[x],dark);
+    function glyph(x,y,w,h,bias,col) {
+      const p=(i,j)=>point(side*(x+w*i+bias*j),y+h*j,.211*side);
+      face(p(-1,-1),p(1,-1),p(1,1),p(-1,1),col);
+    }
+    for(let j=-1;j<=1;j++)glyph(j*.262,-.03,.086,.321,.107,color[14]);
+    if(near) {
+      glyph(0,.534,.205,.071,0,steel[lit]);
+      glyph(0,.534,.142,.033,0,dark);
+      glyph(0,-.52,.255,.024,0,steel[lit]);
+    }
+  }
+
+  function banner(item,ex,ey,ez,fx,emit) {
+    const held=item.carrier!==-1,person=held && fx.actors?.[item.carrier];
+    if(held && !person)return;
+    const t=fx.elapsed||0,color=cloth[item.team];
+    const close=(ex-item.x)**2+(ez-item.z)**2<91*91*fx.zoom*fx.zoom;
+    let base=[0,0,0],height=9.69,width=4.95,drop=3.32,tilt=0,head=.12;
+    if(held) {
+      const id=item.carrier,p=person;
+      const spine=ArenaPose.character(p,fx,id).body[1];
+      const root=ModelSpace.point(spine,[-.671,1.88,-1.086]);
+      base=[root[0]-p.x,root[1]-p.y,root[2]-p.z];
+      height=5.27;width=2.83;drop=1.68;tilt=.104;
+      // The pole sits on the left webbing. The fabric trails behind the
+      // shoulder, regardless of which side of the player the camera is on.
+      head=p.yaw+Math.PI-.54;
+    }
+    const x=Math.cos(head),z=Math.sin(head);
+    const p=(u,v,d=0)=>[base[0]+x*(u+tilt*v)-z*d,base[1]+v,base[2]+z*(u+tilt*v)+x*d];
+    const rod=(lo,hi,r,albedo)=>{
+      const n=close?6:4;
+      const rim=(y,k)=>p(r*Math.cos(k*2*Math.PI/n),y,r*Math.sin(k*2*Math.PI/n));
+      for(let k=0;k<n;k++){
+        const a=k*2*Math.PI/n+head+Math.PI/n;
+        const l=level(7+7*(-Math.cos(a)+Math.sin(a)*.51));
+        emit(item,[rim(lo,k),rim(lo,k+1),rim(hi,k+1),rim(hi,k)],albedo[l]);
+      }
+      emit(item,[p(-r*.63,hi,-r*.63),p(r*.63,hi,-r*.63),p(r*.63,hi,r*.63),p(-r*.63,hi,r*.63)],albedo[13]);
+    };
+    if(!held) {
+      rod(0,.189,1.11,edge);rod(.19,.44,.833,color);rod(.45,.88,.365,edge);
+      // The flag is a pickup, so the camera can pass through it. Leave
+      // its stand and radar marker visible during a close crossing. Use the
+      // entire cloth envelope so a gust cannot toggle it over the sight.
+      const dx=ex-item.x,dy=ey-item.y,dz=ez-item.z;
+      const along=Math.max(0,Math.min(width,dx*x+dz*z));
+      const above=Math.max(0,dy-height,height-drop-1-dy);
+      const clearance=2.55+1.15*(fx.zoom-1);
+      if((dx-along*x)**2+(dz-along*z)**2+above**2<clearance**2)return;
+    }
+    const radius=held?.078:.122;
+    rod(held?0:.88,height,radius,steel);
+    rod(height-.15,height+.081,radius*1.55,edge);
+    rod(height+.081,height+.19,radius*1.31,color);
+    const y=height-.294;
+    if(close) {
+      rod(y-.127,y+.024,radius*1.31,edge);
+      rod(y-drop,y-drop+.149,radius*1.31,edge);
+    }
+    // Sample both sides of a continuous sheet. Its free edge rolls in a
+    // travelling wave while the hoist stays pinned to the mast. Integrating
+    // each strip's direction keeps the apparent cloth length stable.
+    const count=close?16:8,step=width/count;
+    const wind=t*(held?.0071:.0053)+item.team*2;
+    const rows=close?[0,.035,.097,.903,.965,1]:[0,.09,.91,1];
+    let prev=null,u=.027,d=0;
+    for(let k=0;k<=count;k++) {
+      const r=k/count,a=.108+.39*Math.sin(wind-8.75*r)+.15*Math.cos(13.5*r-wind*1.52);
+      if(k){u+=step*Math.cos(a);d+=step*Math.sin(a);}
+      const wave=Math.sin(6*r-wind);
+      const row=rows.map(v=>{
+        const vert=y-drop*(v+.085*r*r+.034*r*wave);
+        const axial=u+.081*r*Math.sin(6.2*v+wind-4.7*r);
+        // Woven, forward-slanted identification bars at the hoist.
+        const skew=Math.max(0,1-Math.abs(.29-r)*3)*(.5-v)*width*.117;
+        return p(axial+skew,vert,d+r*drop*.037*Math.cos(wind-5.3*r+4.9*v));
+      });
+      if(prev){
+        const lit=level(10+9*Math.sin(a)-3*r);
+        for(let j=1;j<rows.length;j++){
+          const border=j===1 || j===rows.length-1;
+          const bar=close ? k===3 || k===5 || k===7 : k===2 || k===3;
+          const tone=border ? seam : close && (j===2 || j===4) ? color[lit] :
+            k===1 ? dark : bar ? seam : color[lit];
+          emit(item,[prev[j-1],row[j-1],row[j],prev[j]],tone);
+        }
+      }
+      prev=row;
+    }
+  }
+  return {medal:{draw:medal},banner:{draw:banner}};
+})();
+
 // Both views cull by the same world-space center, radius and range. The
 // larger grenade bounds also include its trail and the expanding blast.
 function eachEffectMesh(fx,visit) {
   if(fx.supplies)for(const item of fx.supplies)visit(item,ArenaCases,1.14,3,220);
+  if(fx.objectives) {
+    for(const b of fx.objectives.badges||[])visit(b,ArenaTrophies.medal,2.15,1.83,220);
+    for(const f of fx.objectives.flags||[]) {
+      if(f.carrier===-1)visit(f,ArenaTrophies.banner,5,7.5,300);
+      else {
+        // Render using the interpolated pose. The server's last known flag
+        // coordinates can be several steps behind a moving carrier.
+        const p=fx.actors?.[f.carrier];
+        if(!p || p.away || p.respawn || (f.carrier===fx.id && (!fx.third || fx.view?.distance<=6)))continue;
+        visit({...f,x:p.x,y:p.y,z:p.z},ArenaTrophies.banner,0,6.76,225);
+      }
+    }
+  }
   if(typeof ArenaOrdnance==='undefined')return;
   if(fx.grenades)for(const item of fx.grenades)visit(item,ArenaOrdnance,0,5,220);
   if(fx.blasts)for(const item of fx.blasts)visit(item,ArenaOrdnance,0,22,290);
@@ -303,7 +439,7 @@ function createEffects(gl,{program,resource,view}) {
     }
     const teamColor=t=>t===0?[.73,.99,.26]:t===1?[1,.456,.18]:[1,.931,.66];
     if (fx.objectives) {
-      for (const a of fx.objectives.zones) {
+      for (const a of fx.objectives.zones||[]) {
         const c=teamColor(a.owner),y=a.y+.29;
         const alpha=.68+.16*Math.sin(fx.elapsed*.005);
         for (let j=0;j<64;j++) {
@@ -312,21 +448,6 @@ function createEffects(gl,{program,resource,view}) {
           const tangent=[-z*r*.0494,0,x*r*.0494];
           quad([a.x+r*x,y,a.z+r*z],tangent,[x*.45,0,z*.45],c,alpha);
           quad([a.x+r*x,y+.8,a.z+r*z],tangent,[0,1,0],c,alpha*.32);
-        }
-      }
-      for (const b of fx.objectives.badges) {
-        const cy=b.y+2.15+Math.sin(fx.elapsed*.004)*.39;
-        const turn=fx.elapsed*.0021+b.x;
-        quad([b.x,cy,b.z],[Math.sin(turn)*.836,0,Math.cos(turn)*.836],[0,1.07,0],teamColor(b.team),.97);
-      }
-      for (const flag of fx.objectives.flags) {
-        if (flag.carrier!==-1) continue;
-        const {x,y,z}=flag;
-        const c=teamColor(flag.team);
-        edge([x,y,z],[x,y+9.5,z],.138,[.89,.94,.91],1);
-        for(let j=0;j<8;j++) {
-          const flutter=Math.sin(fx.elapsed*.005-j*.7);
-          quad([x+j*.5+.25,y+7.62+j*flutter*.04,z+flutter*.37],[.27,0,0],[0,1.975,0],c,.96);
         }
       }
     }
@@ -361,9 +482,9 @@ function createEffects(gl,{program,resource,view}) {
     }
     flush(view);
   }
-  function muzzle(p,k,aspect) {
+  function muzzle(p,k,aspect,focal) {
     if (!k) return;
-    const view={eye:[0,0,0],basis:[1,0,0,0,1,0,0,0,1],focal:[1.415/Math.max(1,aspect),1.415*Math.min(1,aspect)]};
+    const view={eye:[0,0,0],basis:[1,0,0,0,1,0,0,0,1],focal:focal||[1.415/Math.max(1,aspect),1.415*Math.min(1,aspect)]};
     start(view);flash(add(p,[0,.025,.096]),k,.739);flush(view);
   }
   return {draw,muzzle};

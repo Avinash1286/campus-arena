@@ -15,7 +15,7 @@ const ArenaMotion = (() => {
     return [Math.sin(yaw)*d, Math.sin(pitch), -Math.cos(yaw)*d];
   };
   const maps = new WeakMap();
-  const CELL = 40, GROUND = .7;
+  const CELL = 40, GROUND = .7, STEP_DOWN = 1.35;
   const inBounds=(area,x,z)=>x>=area.x0 && x<=area.x1 && z>=area.z0 && z<=area.z1;
   function terrain(walker, world) {
     if (maps.has(world)) return maps.get(world);
@@ -72,6 +72,22 @@ const ArenaMotion = (() => {
     const dx=Math.max(0,Math.abs(a*c+b*s)-w), dz=Math.max(0,Math.abs(b*c-a*s)-d);
     return dx*dx+dz*dz < radius*radius;
   }
+  // Walking and contact pushes can both leave a ledge or land on low cover.
+  function moveBody(walker,world,p,base,dx,dz) {
+    const heights=base>2 ? terrain(walker,world).heights : null;
+    const pass=heights ? shape=>heights.get(shape)<=base+.015 : null;
+    const point=walker.move([p.x,p.z],dx,dz,pass);
+    const [x,z]=point;
+    let support=walker.floor(point);
+    if (heights) {
+      const near=walker.near(point);
+      for (const group of [near.boxes,near.discs]) for (const shape of group) {
+        const top=heights.get(shape);
+        if (top>support && top<=base+.015 && overlaps(shape,x,z,world.radius-.002)) support=top;
+      }
+    }
+    return [x,z,support];
+  }
   function stepMove(walker,world,p,input) {
     const next = {...p};
     if (p.respawn || p.away) return next;
@@ -127,25 +143,14 @@ const ArenaMotion = (() => {
       next.vx=next.vz=0; next.y=base+world.eye-3.25*next.crouch;
       return next;
     }
-    const heights=terrain(walker,world).heights;
-    const canPass = shape => heights.get(shape)<=base+.015;
-    const point = walker.move([p.x,p.z],vx*DT,vz*DT,base>2 ? canPass : null);
-    const [x,z] = point;
-    let support=walker.floor(point);
-    if (base>2) {
-      const near=walker.near(point);
-      for (const group of [near.boxes,near.discs]) for (const shape of group) {
-        const top=heights.get(shape);
-        if (top>support && top<=base+.015 && overlaps(shape,x,z,world.radius-.002)) support=top;
-      }
-    }
+    const [x,z,support]=moveBody(walker,world,p,base,vx*DT,vz*DT);
     // Preserve tangential motion. Remove the blocked component of velocity.
     next.vx=clamp((x-p.x)*TICK_RATE,-46,46);
     next.vz=clamp((z-p.z)*TICK_RATE,-46,46);
     next.x=x; next.z=z;
     base+=vy*DT-.5*GRAVITY*DT*DT;
     vy-=GRAVITY*DT;
-    next.grounded = base<=support+.001 || (p.grounded && vy<=0 && base-support<1.35);
+    next.grounded = base<=support+.001 || (p.grounded && vy<=0 && base-support<STEP_DOWN);
     if (next.grounded) {base=support;vy=0;}
     next.vy=vy;
     next.y=base+world.eye-3.25*next.crouch;
@@ -246,15 +251,16 @@ const ArenaMotion = (() => {
     const closing=Math.max(0,(a.vx-b.vx)*nx+(a.vz-b.vz)*nz)*.5;
     function push(p,amount,sign,impulse) {
       const base=feet(p,world);
-      const pass=base>2 ? shape=>arenaBlockTop(walker,world,shape)<=base+.015 : null;
-      const [x,z]=walker.move([p.x,p.z],amount*nx*sign,amount*nz*sign,pass);
+      const [x,z,support]=moveBody(walker,world,p,base,amount*nx*sign,amount*nz*sign);
       const step=((x-p.x)*nx+(z-p.z)*nz)*sign;
       p.x=x;p.z=z;
       p.vx+=nx*sign*impulse;p.vz+=nz*sign*impulse;
       const speed=Math.hypot(p.vx,p.vz);
       if(speed>46) {p.vx*=46/speed;p.vz*=46/speed;}
-      const floor=walker.floor([x,z]);
-      if(floor>base)p.y+=floor-base;
+      // Even a motionless rejoining player can push someone off a rail.
+      // Clear stale ground contact before stepMove's idle shortcut runs.
+      if(p.grounded && base-support>=STEP_DOWN)p.grounded=false;
+      else if(p.grounded || support>base)p.y+=support-base;
       return step;
     }
     let remaining=gap-push(a,local?gap:gap*.5,-1,closing);
@@ -267,14 +273,19 @@ const ArenaMotion = (() => {
   function pointAt(p,d,t) {
     return {x:p.x+d[0]*t,y:p.y+d[1]*t,z:p.z+d[2]*t};
   }
-  function camera(walker, world, p, third, zoom=0) {
-    const dir=direction(p.yaw,p.pitch);
-    if (!third) return {...p, distance:0};
+  function camera(walker, world, p, third, ads=p.ads??0) {
+    const optic=p.weapon===0 || p.weapon===1 || p.weapon===3 || p.weapon===5;
+    const t=optic ? clamp(1-ads/.72,0,1) : 1;
+    if (!third || !t) return {...p, distance:0};
+    const dir=direction(p.yaw,p.pitch),zoom=optic ? 0 : ads;
     const back=18-zoom*7, right=4.3-zoom*1.6;
     const offset=[Math.cos(p.yaw)*right-dir[0]*back,3.6-zoom*1.5-dir[1]*back,
                   Math.sin(p.yaw)*right-dir[2]*back];
     const len=Math.hypot(...offset), ray=offset.map(x=>x/len);
-    const dist=Math.max(0,Math.min(len,trace(walker,world,p,ray,len+1,1.1)-.65));
+    // Ease along the already clipped shoulder path. Even against a wall the
+    // camera starts moving immediately and follows the same path on release.
+    const limit=Math.max(0,Math.min(len,trace(walker,world,p,ray,len+1,1.1)-.65));
+    const dist=limit*t*t*(3-2*t);
     return {...p,...pointAt(p,ray,dist),distance:dist};
   }
   // Marks follow terrain and cover, never a client-supplied position or a
@@ -284,8 +295,8 @@ const ArenaMotion = (() => {
         !Number.isFinite(aim.pitch) || Math.abs(aim.yaw)>4 || Math.abs(aim.pitch)>1.5) return null;
     const reach=260,yaw=wrap(aim.yaw),pitch=clamp(aim.pitch,-1.32,1.32);
     let ray=direction(yaw,pitch);
-    if (aim.third===true) {
-      const view=camera(walker,world,{...p,yaw,pitch},true,p.ads);
+    const view=aim.third===true && camera(walker,world,{...p,yaw,pitch},true);
+    if (view && view.distance>0) {
       const d=trace(walker,world,view,ray,reach+view.distance);
       const target=pointAt(view,ray,d<=view.distance+1 ? view.distance+8 : d);
       const delta=[target.x-p.x,target.y-p.y,target.z-p.z],length=Math.hypot(...delta);

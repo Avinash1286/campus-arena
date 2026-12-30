@@ -7,7 +7,7 @@ const {runInNewContext}=require('node:vm');
 const ArenaMotion=require('../src/arena/movement.js');
 const source=['effects','models','ordnance'].map(name=>
   readFileSync(require.resolve('../src/arena/'+name+'.js'),'utf8')).join('\n');
-const {eachEffectMesh,ArenaOrdnance}=runInNewContext(source+'\n({eachEffectMesh,ArenaOrdnance})',{ArenaMotion});
+const {eachEffectMesh,ArenaOrdnance}=runInNewContext(source+'\n({eachEffectMesh,ArenaOrdnance})',{ArenaMotion,ArenaGame:require('../server/duel')});
 
 const grenade={id:11,by:1,x:120,y:18,z:-300,vx:72,vy:5,vz:0,fuse:132,bounces:0};
 const blast={id:11,by:1,x:120,y:3,z:-300};
@@ -79,4 +79,59 @@ test('the burst expands and its fragments follow gravity regardless of skipped f
   assert.deepEqual(at(.1),second);
   assert.ok(at(.7).faces.length>0);
   assert.deepEqual(at(1.2),{faces:[],lights:[],edges:[]});
+});
+
+test('a captured flag stays anchored to the interpolated torso and clears the local camera',()=>{
+  const p=Object.freeze({x:-6,y:10.7,z:-14,yaw:.6,pitch:.1,crouch:0,sprint:0,grounded:true,
+    equip:0,ads:0,weapon:2,reload:0,slide:0,vy:0});
+  const flag=Object.freeze({team:1,carrier:0,x:201,y:.7,z:119});
+  function sampleFlag(extra={}) {
+    const fx={id:0,zoom:1,third:true,view:{distance:13},actors:[p],steps:[],flashes:[],
+      elapsed:1700,now:1700,objectives:{flags:[flag]},...extra};
+    const faces=[];
+    eachEffectMesh(fx,(item,mesh,height,radius)=>{
+      const actor=fx.actors[flag.carrier];
+      assert.deepEqual([item.x,item.y,item.z],[actor.x,actor.y,actor.z]);
+      mesh.draw(item,0,12,0,fx,(o,points,color)=>{
+        assert.equal(o,item);
+        assert.equal(points.length,4);
+        assert.ok(points.every(([x,y,z])=>Math.hypot(x,y-height,z)<=radius),'bounds include the moving cloth');
+        assert.equal(color.rgba>>>24,255);
+        faces.push(points.flat());
+      });
+    });
+    return faces;
+  }
+  const still=sampleFlag();
+  assert.ok(still.length>32);
+  const wave=sampleFlag({elapsed:1970});
+  assert.notDeepEqual(still.at(-1),wave.at(-1),'the free edge flutters');
+  assert.notDeepEqual(still[0],sampleFlag({actors:[{...p,yaw:2,crouch:1}]})[0]);
+  assert.deepEqual(still,sampleFlag({id:1,third:false}));
+  for(const extra of [{third:false},{view:{distance:5}},{actors:[]},
+      {actors:[{...p,away:true}]},{actors:[{...p,respawn:70}]}])
+    assert.equal(sampleFlag(extra).length,0);
+  assert.equal(flag.x,201);
+});
+
+test('a crouched or scoped player can see through their own flag at arm’s length',()=>{
+  const flag={team:0,carrier:-1,x:361,y:.7,z:516};
+  function highest(x,y,z,elapsed,zoom) {
+    const fx={elapsed,zoom,objectives:{flags:[flag]}};
+    let top=0;
+    eachEffectMesh(fx,(item,mesh)=>{
+      mesh.draw(item,x,y,z,fx,(_,points)=>{
+        top=Math.max(top,...points.map(point=>point[1]));
+      });
+    });
+    return top;
+  }
+  for (const zoom of [1,1.4,3.2]) {
+    for(let t=0;t<2400;t+=50){
+      const h=highest(363.45,7.45,517.34,t,zoom);
+      assert.ok(h>0 && h<1,'keep the stand but clear the raised flag in every wind phase');
+    }
+    assert.ok(highest(364,7.45,540,350,zoom)>9.5);
+    assert.ok(highest(361,21,517.34,350,zoom)>9.5);
+  }
 });

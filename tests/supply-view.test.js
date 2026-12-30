@@ -111,3 +111,37 @@ test('Solid props can span batches and leave room for translucent grenade lights
   assert.equal(draws.at(-1).writes,false);
   assert.equal(draws.at(-1).data.length,60);
 });
+
+test('badges and flag cloth use the same solid team panels on WebGL and Lite',async()=>{
+  const {draw,panels,draws}=await scene();
+  const prop={x:0,y:.7,z:-17,carrier:-1};
+  for(const kind of ['badges','flags']) {
+    const colors=[];
+    for(const team of [0,1]) {
+      draw(frame([],{objectives:{[kind]:[{...prop,team}]}}));
+      assert.ok(panels.length>20);
+      assert.equal(draws.length,1);
+      const [{data,writes}]=draws;
+      assert.ok(writes && data.every(Number.isFinite));
+      assert.equal(data.length,panels.length*60);
+      const shades=new Set();
+      for(const [i,panel] of panels.entries()){
+        const k=i*60;
+        const rgba=data.subarray(k+3,k+7).reduce((c,v,a)=>c|(Math.round(v*255)<<(a*8)),0);
+        assert.equal(rgba,panel[12]);
+        assert.equal(rgba>>>24,255);
+        assert.ok(data[k+9]<0);
+        shades.add(rgba);
+      }
+      colors.push(shades);
+    }
+    assert.notDeepEqual(colors[0],colors[1]);
+    const near=panels.length;
+    draw(frame([],{low:true,objectives:{[kind]:[{...prop,z:-114,team:1}]}}));
+    assert.ok(panels.length>0 && panels.length<near);
+    draw(frame([],{objectives:{[kind]:[{...prop,z:24,team:1}]}}));
+    assert.equal(draws.length+panels.length,0);
+  }
+  draw(frame([],{objectives:{badges:Array.from({length:24},(_,i)=>({...prop,team:i%2}))}}));
+  assert.equal(draws.reduce((total,d)=>total+d.data.length,0),panels.length*60);
+});

@@ -15,6 +15,8 @@ const world = require('../dist/arena/world.json');
 
 const notched = {width:740, height:360, left:35, right:35, top:24, bottom:21};
 const compact = {width:568, height:320, left:0, right:0, top:0, bottom:0};
+const short = {...notched, height:260};
+const narrow = {...compact, height:265};
 
 async function resize(page, cdp, {width, height, ...insets}) {
   await page.setViewportSize({width, height});
@@ -24,12 +26,19 @@ async function resize(page, cdp, {width, height, ...insets}) {
 
 // A center tap alone misses intersections near the edges of the controls.
 async function checkLayout(page, screen, selector, count = selector.split(',').length) {
-  const rects = await page.locator(selector).evaluateAll(els => els.map(el => ({
-    name:el.id || el.getAttribute('aria-label'), ...el.getBoundingClientRect().toJSON()
-  })));
+  const rects = await page.locator(selector).evaluateAll(els => els.map(el => {
+    const box = el.getBoundingClientRect();
+    const center = document.elementFromPoint(box.x + box.width/2, box.y + box.height/2);
+    return {name:el.id || el.getAttribute('aria-label'), ...box.toJSON(),
+      target:el.matches('#game button,#game input,#pad'), reachable:el.contains(center)};
+  }));
   assert.equal(rects.length, count);
   const {width, height, left, right, top, bottom} = screen;
   for (const [i, a] of rects.entries()) {
+    if (a.target || (height < 310 && ['ready','leave','copy'].includes(a.name))) {
+      assert.ok(a.width >= 44 && a.height >= 44, a.name + ' touch area is smaller than 44px');
+      assert.ok(a.reachable, a.name + ' is obscured');
+    }
     assert.ok(a.width && a.height && a.left >= left && a.right <= width-right &&
       a.top >= top && a.bottom <= height-bottom, a.name + ' outside safe area ' + JSON.stringify(a));
     for (const b of rects.slice(0, i)) {
@@ -129,9 +138,14 @@ test('landscape touch controls, scoreboard and six-weapon drawer in a full room'
   await page.waitForFunction(() => document.querySelectorAll('#seats [data-ready=true]').length === 7);
   await resize(page, cdp, compact);
   await checkLayout(page, compact, lobby);
+  for (const screen of [narrow, short]) {
+    await resize(page, cdp, screen);
+    await checkLayout(page, screen, '#scope,#copy,#status,#ready,#leave,#seats');
+  }
   await resize(page, cdp, notched);
   await page.tap('#ready');
-  const hud = '#radar,#pad,#shield,#scores,#objective,#hint,#menu,#view,#jump,#aim,#duck,#fire,#ammo,#nextGun';
+  // The transparent ping target sits exactly over the radar.
+  const hud = '#ping,#net,#pad,#shield,#scores,#objective,#compass,#cross,#hint,#menu,#view,#jump,#aim,#duck,#fire,#ammo,#nextGun,#toss';
   await page.locator('#hint').waitFor();
   await checkLayout(page, notched, hud);
   await page.locator('#game[data-phase=play]').waitFor();
@@ -148,6 +162,18 @@ test('landscape touch controls, scoreboard and six-weapon drawer in a full room'
   assert.equal(await page.locator('#overlay').isVisible(), false);
   assert.equal(await page.textContent('#charge'), 'Kestrel');
 
+  // Browser chrome can leave less height than the device's nominal size.
+  for (const screen of [narrow, short]) {
+    await resize(page, cdp, screen);
+    await checkLayout(page, screen, hud);
+    await tapAt(page, '#scores');
+    await page.locator('#table').waitFor();
+    await checkLayout(page, screen, '#table');
+    assert.ok(await page.locator('#table').evaluate(el => el.scrollHeight <= el.clientHeight));
+    await tapAt(page, '#aim');
+    assert.equal(await page.isVisible('#table'), false);
+    assert.equal(await page.getAttribute('#aim', 'aria-pressed'), 'false');
+  }
   await resize(page, cdp, compact);
   await checkLayout(page, compact, hud);
   await page.tap('#scores');
@@ -185,6 +211,27 @@ test('landscape touch controls, scoreboard and six-weapon drawer in a full room'
   // Reproduce the extra 3D setting on this deliberately GPU-less machine.
   await page.locator('#bounce').evaluate(el=>{el.hidden=false;});
   await checkLayout(page, notched, settings+',#bounce');
+  await resize(page, cdp, short);
+  await checkLayout(page, short, settings);
+  const slider = await page.locator('#sensitivity').boundingBox();
+  await page.touchscreen.tap(slider.x + slider.width * .8, slider.y + slider.height / 2);
+  assert.ok(Number(await page.inputValue('#sensitivity')) > 100);
+
+  // Scroll with a finger in the gutter, without clicking a button or
+  // relying on Playwright's automatic scroll-into-view before a tap.
+  const panel = page.locator('#overlay .actions');
+  const box = await panel.boundingBox();
+  const swipe = (type, y) => cdp.send('Input.dispatchTouchEvent', {
+    type, touchPoints:y ? [{x:box.x + box.width/2, y:box.y + y}] : []
+  });
+  await swipe('touchStart', 180);
+  for (const y of [155, 130, 105, 80]) await swipe('touchMove', y);
+  await swipe('touchEnd');
+  await page.waitForFunction(() => {
+    const el = document.querySelector('#overlay .actions');
+    return el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+  });
+  await checkLayout(page, short, '#exit,#bounce');
   await resize(page, cdp, compact);
   await checkLayout(page, compact, settings+',#bounce');
   await page.tap('#exit');

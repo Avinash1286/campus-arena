@@ -3,7 +3,8 @@
 // Low-cost perspective view for browsers without WebGL. Extrude the same
 // collision shapes used for tagging. No model download or GPU required.
 function createMapView(canvas, world, walker) {
-  const g = canvas.getContext('2d', {alpha:false,willReadFrequently:true});
+  const screen = canvas.getContext('2d', {alpha:false,willReadFrequently:true});
+  let g=screen,glass,lens;
   const solids = [...world.boxes.slice(0,world.boxes.length-world.outline.length), ...world.discs, ...world.floors].map(shape => {
     const [x,z,w,d=w,c=1,s=0] = shape;
     const corner = (u,v) => [x+c*u-s*v, z+s*u+c*v];
@@ -17,7 +18,8 @@ function createMapView(canvas, world, walker) {
       building: shape.length === 6 && Math.min(w,d) >= 8, step: shape.length === 7};
   });
   let W,H,f,S,C,U,V,eye;
-  let pixelBudget=304000,cost=8,slow=0,fast=0;
+  const baseBudget=304000;
+  let pixelBudget=baseBudget,cost=8,slow=0,fast=0;
 
   function project(x,y,z,out=[]) {
     const dx=x-eye.x, dz=z-eye.z, dy=y-eye.y, forward=dx*S-dz*C;
@@ -262,12 +264,20 @@ function createMapView(canvas, world, walker) {
     }
   }
 
+  // Rear sight centres in the hip tiles, relative to (348,104). The last
+  // two measurements are the aimed tile's inner radius and its projected
+  // radius at the start of the live optic, all in 520-high atlas units.
+  const sights=[
+    {x:225,y:116,bore:38,entry:43}, {x:177,y:103,bore:24,entry:26}, null,
+    {x:288,y:127,bore:60,entry:76}, null, {x:246,y:112,bore:39,entry:46}
+  ];
   function first(me,fx) {
     if(!gear.naturalWidth) return;
     const scale=Math.min(1,W/H)*H/520;
     const swing=ArenaPose.animate(me,fx,fx.id);
     const aim=me.ads,hip=1-aim;
-    const pose=aim>.62?1:swing.handling>.64?2:fx.fire>.54?3:0;
+    const lift=ArenaPose.optic && aim>0 && aim<=.44 && sights[me.weapon];
+    const pose=aim>.62?1:swing.handling>.64?2:lift && aim>=.25?1:fx.fire>.54?3:0;
     const sprint=fx.steps[fx.id]?.sprint||0;
     const x=(fx.bob*7-70*fx.swayX-8*fx.kick-36*sprint)*hip;
     const y=(fx.bob*4+49*fx.swayY-8*fx.kick*(pose===3?.1:1)+fx.land*45+31*sprint)*hip;
@@ -275,7 +285,13 @@ function createMapView(canvas, world, walker) {
     g.scale(scale,scale);
     g.translate(x+24*swing.dip,y+swing.swap*138+69*swing.dip);
     g.rotate((.022*fx.bob+.171*sprint-.119*fx.swayX)*hip-.024*fx.kick+.106*swing.dip);
-    if(pose===0) g.translate(-132*aim,-83*aim);
+    if (lift && pose!==2) {
+      // Keep the bore on one path when the sprite turns towards the eye.
+      // At .44 aim about a third of the initial offset remains.
+      const t=(pose===1?1:0)-1.5*aim;
+      g.translate(lift.x*t,lift.y*t);
+      if (pose===1) g.scale(lift.entry/lift.bore,lift.entry/lift.bore);
+    } else if(pose===0) g.translate(-132*aim,-83*aim);
     g.drawImage(gear,936*pose,416*me.weapon,936,416,-348,-104,936,416);
     g.restore();
     if(fx.fire && aim<.58) {
@@ -305,15 +321,8 @@ function createMapView(canvas, world, walker) {
     }
   }
 
-  function draw(self,players,fx) {
-    const started=performance.now();
-    const k=Math.min(1,1024/canvas.clientWidth,600/canvas.clientHeight,
-      Math.sqrt(pixelBudget/Math.max(1,canvas.clientWidth*canvas.clientHeight)));
-    W=Math.max(1,Math.round(canvas.clientWidth*k)); H=Math.max(1,Math.round(canvas.clientHeight*k));
-    if (canvas.width!==W || canvas.height!==H) { canvas.width=W; canvas.height=H; }
-    const me=fx.view;
-    eye=me; f=fx.zoom*H*.675*Math.min(1,Math.max(.62,W/H));
-    S=Math.sin(me.yaw); C=Math.cos(me.yaw); U=Math.sin(me.pitch); V=Math.cos(me.pitch);
+  function landscape(players,fx) {
+    const me=eye;
     g.setTransform(1,0,0,1,W/2,H/2);
     if(software) {
       software.begin(me,W,H,f,S,C,U,V);
@@ -333,7 +342,74 @@ function createMapView(canvas, world, walker) {
       for(const [i,p] of players.entries())if(active(p,i))spark(p,fx,i);
     } else basic(players,fx,me);
     particles(fx);
-    if (self.hp>0 && (!fx.third || me.distance<6) && !(self.weapon===3 && self.ads>.88)) first(self,fx);
+  }
+
+  // Replace the baked sight tunnel with the live image, keeping the gun,
+  // adjusters and outer housing together as one continuous silhouette.
+  function sight(self,players,fx) {
+    const o=fx.optic,unit=Math.min(W,H),r=o.radius*unit,x=o.x*unit,y=o.y*unit;
+    const mag=fx.zoom/o.peripheral;
+    // Both cameras share the same optical axis even as the weapon sways.
+    // Round outwards to keep minor movements from reallocating the buffer.
+    const w=Math.min(W,32*Math.ceil((Math.abs(x)+r+1)/16));
+    const h=Math.min(H,32*Math.ceil((Math.abs(y)+r+1)/16));
+    if (!glass) {
+      glass=document.createElement('canvas');
+      lens=glass.getContext('2d',{alpha:false,willReadFrequently:true});
+    }
+    if (glass.width!==w) glass.width=w;
+    if (glass.height!==h) glass.height=h;
+    // A 6x crop can be just 30 pixels wide on a phone. Keep long sights
+    // sharp even when the main buffer shrinks, unless frames are too slow.
+    const sharp=mag>=3 || (pixelBudget>=baseBudget && o.amount>=.96);
+    if (!fx.low && sharp) {
+      const width=W,height=H,peripheral=f;
+      W=w;H=h;g=lens;f=peripheral*mag;
+      try { landscape(players,fx); }
+      finally { W=width;H=height;g=screen;f=peripheral; }
+    } else {
+      // On slow devices use a fresh crop before the weapon is drawn.
+      // No pixel readback or second traversal of the campus is needed.
+      lens.setTransform(1,0,0,1,0,0);
+      lens.drawImage(canvas,(W-w/mag)/2,(H-h/mag)/2,w/mag,h/mag,0,0,w,h);
+    }
+    g.save();
+    g.translate(x,y);
+    const scale=r/sights[self.weapon].bore;
+    g.drawImage(gear,936,416*self.weapon,936,416,-348*scale,-104*scale,936*scale,416*scale);
+    function rim(a) {
+      g.beginPath();
+      if (!o.square) g.arc(0,0,a,0,2*Math.PI);
+      else if (g.roundRect) g.roundRect(-a,-a,2*a,2*a,a*.14);
+      else g.rect(-a,-a,2*a,2*a);
+    }
+    const edge=g.createLinearGradient(-r,-r,r,r);
+    edge.addColorStop(0,'#131c22');edge.addColorStop(.38,'#77848b');
+    edge.addColorStop(.68,'#253037');edge.addColorStop(1,'#a1adb3');
+    rim(r*1.055);g.fillStyle=edge;g.fill();
+    rim(r*1.032);g.fillStyle='#10171c';g.fill();
+    rim(r);g.clip();
+    g.drawImage(glass,-w/2-x,-h/2-y);
+    const shade=g.createRadialGradient(0,0,r*.6,0,0,r);
+    shade.addColorStop(0,'#00141b00');shade.addColorStop(.81,'#0955631b');
+    shade.addColorStop(1,'#07192266');
+    g.fillStyle=shade;g.fillRect(-r,-r,2*r,2*r);
+    g.restore();
+  }
+
+  function draw(self,players,fx) {
+    const started=performance.now();
+    const k=Math.min(1,1024/canvas.clientWidth,600/canvas.clientHeight,
+      Math.sqrt(pixelBudget/Math.max(1,canvas.clientWidth*canvas.clientHeight)));
+    W=Math.max(1,Math.round(canvas.clientWidth*k)); H=Math.max(1,Math.round(canvas.clientHeight*k));
+    if (canvas.width!==W || canvas.height!==H) { canvas.width=W; canvas.height=H; }
+    const me=fx.view,held=self.hp>0 && (!fx.third || me.distance<6);
+    const optic=sights[self.weapon] ? fx.optic : null;
+    eye=me; f=(optic?optic.peripheral:fx.zoom)*H*.675*Math.min(1,Math.max(.62,W/H));
+    S=Math.sin(me.yaw); C=Math.cos(me.yaw); U=Math.sin(me.pitch); V=Math.cos(me.pitch);
+    landscape(players,fx);
+    if (held && optic?.amount>0 && optic.radius>0) sight(self,players,fx);
+    else if (held && !(self.weapon===3 && self.ads>.88)) first(self,fx);
     // Change the internal drawing buffer only. HUD and input coordinates
     // stay at native CSS size while a slower browser finds a stable budget.
     cost+=.10*(Math.min(60,performance.now()-started)-cost);
@@ -368,5 +444,5 @@ function createMapView(canvas, world, walker) {
       else prism(b);
     }
   }
-  return {draw,ready,dispose(){solids.length=0;cache.clear();software=null;}};
+  return {draw,ready,dispose(){solids.length=0;cache.clear();software=glass=lens=null;}};
 }

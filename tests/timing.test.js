@@ -10,6 +10,8 @@ const ArenaPrediction=require('../src/arena/predict');
 const ArenaRules=require('../src/arena/rules');
 const world={eye:10,radius:2.5,boxes:[],discs:[],roads:[],floors:[],lawns:[]};
 const script=readFileSync(require.resolve('../src/arena/play.js'),'utf8');
+const models=readFileSync(require.resolve('../src/arena/models.js'),'utf8');
+const {ArenaGear,ArenaPose}=runInNewContext(models+'\n({ArenaGear,ArenaPose})',{ArenaGame});
 const noop=()=>{};
 
 // Advance the real input, prediction and event handlers on independent clocks.
@@ -22,7 +24,8 @@ async function session(game=ArenaGame.createDuel(world)) {
     style:{setProperty:noop},firstElementChild:{style:{}},getContext:()=>canvas,
     focus:noop,addEventListener:noop,setAttribute:noop,append:noop,replaceChildren:noop});
   const create=runInNewContext(script+'\ncreatePlay',{
-    ArenaGame,ArenaMotion,ArenaPrediction,ArenaRules,clearTimeout,
+    ArenaGame,ArenaMotion,ArenaPrediction,ArenaRules,ArenaGear,ArenaPose,clearTimeout,
+    innerWidth:1280,innerHeight:720,
     document:{body:element(),getElementById:id=>elements[id]??=element(),
       addEventListener:noop,createElement:element,createElementNS:element},
     fetch:async()=>({ok:true,json:async()=>world}),matchMedia:()=>({matches:false}),

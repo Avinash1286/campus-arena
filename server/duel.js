@@ -15,17 +15,17 @@ const ArenaGame = (() => {
   const REWIND=Math.round(.35*TICK_RATE), MAX_PLAYERS=8, MAX_TRAVEL=1400;
   const WEAPONS=[
     {name:'Kestrel',kind:'Carbine',key:'carbine',mag:24,damage:21,critical:25,interval:7,reload:86,range:420,
-     speed:2380,spread:.0045,zoom:1.4,kick:1,pellets:1},
+     speed:2380,spread:.0045,zoom:1.5,kick:1,pellets:1},
     {name:'Swift',kind:'SMG',key:'compact',mag:32,damage:17,critical:23,interval:4,reload:69,range:145,
-     speed:1950,spread:.018,zoom:1.2,kick:.62,pellets:1},
+     speed:1950,spread:.018,zoom:1.25,kick:.62,pellets:1},
     {name:'Breaker',kind:'Pump',key:'scatter',mag:6,damage:14,critical:17,interval:49,reload:122,range:70,
      speed:1720,spread:.085,zoom:1.18,kick:2.5,pellets:10},
     {name:'Lynx',kind:'Marksman',key:'scout',mag:8,damage:74,critical:112,interval:42,reload:112,range:900,
-     speed:3140,spread:.015,zoom:3.2,kick:2.1,pellets:1},
+     speed:3140,spread:.015,zoom:6,kick:2.1,pellets:1},
     {name:'Finch',kind:'Pistol',key:'sidearm',mag:12,damage:33,critical:50,interval:13,reload:58,range:160,
      speed:1960,spread:.009,zoom:1.3,kick:.91,pellets:1},
     {name:'Bison',kind:'LMG',key:'heavy',mag:65,damage:18,critical:26,interval:6,reload:186,range:520,
-     speed:2610,spread:.012,zoom:1.47,kick:1.09,pellets:1}
+     speed:2610,spread:.012,zoom:2,kick:1.09,pellets:1}
   ];
   const layouts=new WeakMap();
   function layout(world) {
@@ -105,7 +105,8 @@ const ArenaGame = (() => {
   function sight(world,p,third,targets,id) {
     const dir=direction(p.yaw,p.pitch);
     if (!third) return dir;
-    const view=camera(layout(world).walker,world,p,true,p.ads);
+    const view=camera(layout(world).walker,world,p,true);
+    if (!view.distance) return dir;
     const hit=closest(world,view,dir,targets,id,MAX_TRAVEL,p.team);
     // A point under the reticle may be in front of the eyes even before
     // the full diagonal camera offset has been travelled. Converge on a

@@ -28,7 +28,7 @@ function createPlay(send,leave,sound,stats) {
   let flybyAt=0,objectiveAt=0;
   const stoneShots=new Int32Array(8),vestShots=new Int32Array(8),impactShots=new Int32Array(8);
   let debris,steps=[],flashes=[],trails=[],detection=[],geometry,showHint=0;
-  const keys=new Set();
+  const keys=new Set(),touchButtons=new Map();
   const reduceMotion=matchMedia('(prefers-reduced-motion: reduce)');
   const diagnostics=document.createElement('output');
   diagnostics.id='diagnostics';
@@ -130,7 +130,7 @@ function createPlay(send,leave,sound,stats) {
   }
   function clear() {
     closePicker();
-    keys.clear();moveX=moveZ=0;drag=stick=firePointer=null;
+    keys.clear();touchButtons.clear();moveX=moveZ=0;drag=stick=firePointer=null;
     tap=trigger=scope=reload=jump=false;duckLock=aimLock=false;
     $('pad').firstElementChild.style.transform='';
     $('duck').setAttribute('aria-pressed','false');$('aim').setAttribute('aria-pressed','false');
@@ -207,6 +207,29 @@ function createPlay(send,leave,sound,stats) {
   $('toss').onclick=()=>action('throw');
   $('ping').onclick=()=>action('pingMark');
   $('jump').onpointerdown=e=>{jump=true;e.preventDefault();};
+  // Browsers can omit click while another finger holds the stick. Handle
+  // HUD taps once, on release over the original control. Leave menu
+  // scrolling, mouse clicks and keyboard activation to the browser.
+  const control='button,#guns,#table';
+  game.addEventListener('touchstart',e=>{
+    if (!active || menu || game.inert) return;
+    for (const t of e.changedTouches) {
+      const button=t.target.closest(control);
+      if (!button || overlay.contains(button)) continue;
+      e.preventDefault();
+      if (button.id!=='fire' && button.id!=='jump') touchButtons.set(t.identifier,button);
+    }
+  },{passive:false});
+  for (const type of ['touchend','touchcancel']) game.addEventListener(type,e=>{
+    for (const t of e.changedTouches) {
+      const button=touchButtons.get(t.identifier);
+      if (!button) continue;
+      touchButtons.delete(t.identifier);
+      if (type!=='touchend' || !active || menu || game.inert) continue;
+      e.preventDefault();
+      if (document.elementFromPoint(t.clientX,t.clientY)?.closest(control)===button) button.click();
+    }
+  },{passive:false});
   addEventListener('blur',clear);
   document.addEventListener('visibilitychange',clear);
   document.addEventListener('pointerlockchange',()=>{
@@ -272,13 +295,16 @@ function createPlay(send,leave,sound,stats) {
     if (e.button!==0) return;
     const button=e.target.closest('button');
     if (button && button.id!=='fire') return;
-    if (e.target.closest('#pad')) {stick=e.pointerId;push(e);}
-    else {
-      if (button || !touch) {trigger=tap=true;firePointer=e.pointerId;}
-      if (touch || !document.pointerLockElement) {
-        drag={id:e.pointerId,x:e.clientX,y:e.clientY};
-        if (!touch) lock();
-      }
+    if (e.target.closest('#pad')) {
+      if (stick!=null) return;
+      stick=e.pointerId;push(e);
+    } else {
+      const point={id:e.pointerId,x:e.clientX,y:e.clientY};
+      if (button || !touch) {
+        if (touch && firePointer) return;
+        trigger=tap=true;firePointer=point;
+        if (!touch && !document.pointerLockElement) lock();
+      } else if (!drag) drag=point;
     }
     if (!document.pointerLockElement) {
       try {e.target.setPointerCapture?.(e.pointerId);} catch {}
@@ -286,10 +312,13 @@ function createPlay(send,leave,sound,stats) {
   });
   game.addEventListener('pointermove',e=>{
     if (e.pointerId===stick) push(e);
-    if (drag?.id===e.pointerId && !document.pointerLockElement) {
+    // A separate looking finger keeps control while Fire is pressed.
+    // Track both positions so releasing either never jumps the aim.
+    const point=drag?.id===e.pointerId ? drag : firePointer?.id===e.pointerId ? firePointer : null;
+    if (point && !document.pointerLockElement) {
       const speed=touch?3/Math.min(innerWidth,innerHeight):.004;
-      aim((e.clientX-drag.x)*speed,(e.clientY-drag.y)*speed);
-      drag.x=e.clientX;drag.y=e.clientY;
+      if (!drag || point===drag) aim((e.clientX-point.x)*speed,(e.clientY-point.y)*speed);
+      point.x=e.clientX;point.y=e.clientY;
     }
   });
   // A mouse emits pointerdown only for the first button in a chord.
@@ -310,7 +339,7 @@ function createPlay(send,leave,sound,stats) {
     if (pickPointer===e.pointerId) {clearTimeout(pickTimer);pickPointer=null;}
     if (stick===e.pointerId) {stick=null;moveX=moveZ=0;$('pad').firstElementChild.style.transform='';}
     if (drag?.id===e.pointerId) drag=null;
-    if (e.pointerId===firePointer) {firePointer=null;trigger=false;}
+    if (e.pointerId===firePointer?.id) {firePointer=null;trigger=false;}
   });
   function input() {
     const held=key=>+keys.has(key);
@@ -705,7 +734,7 @@ function createPlay(send,leave,sound,stats) {
       }
     }
   }
-  function hud(now,me,players) {
+  function hud(now,me,players,optic) {
     const counting=latest.phase==='countdown',gun=WEAPONS[me.weapon];
     put('banner',counting ? Math.max(1,Math.ceil(latest.wait/1000)) :
       auth.respawn ? 'Respawn in '+Math.ceil(auth.respawn/TICK_RATE) :
@@ -752,7 +781,12 @@ function createPlay(send,leave,sound,stats) {
     $('wedge').style.opacity=clamp(1-(now-hurt)/1100,0,1);
     $('wedge').style.transform='rotate('+(hurtYaw-yaw)+'rad)';
     $('cross').style.transform='scale('+(1+kick*.32-me.ads*.14)+')';
-    $('scopeMask').style.opacity=me.weapon===3 ? me.ads : 0;
+    const lens=me.weapon===3 && optic ? clamp((optic.amount-.71)/.29,0,1) : 0;
+    const etch=$('scopeMask');
+    etch.style.opacity=lens;
+    if(lens)etch.firstElementChild.style.width=etch.firstElementChild.style.height=
+      Math.max(0,optic.radius-Math.hypot(optic.x,optic.y))*200+'vmin';
+    $('cross').classList.toggle('glass',!!optic && optic.amount>.49);
     $('cross').style.opacity=auth.respawn?0:1;
   }
   function draw(now) {
@@ -770,7 +804,9 @@ function createPlay(send,leave,sound,stats) {
     const step=steps[id];
     const bob=step ? Math.sin(Math.PI*(step.total-.5))*step.weight : 0;
     lastBob=mix(lastBob,bob,1-Math.exp(-dt/55));
-    zoom=mix(zoom,1+me.ads*(WEAPONS[me.weapon].zoom-1),1-Math.exp(-dt/48));
+    const magnification=WEAPONS[me.weapon].zoom;
+    zoom=ArenaGear.designs[me.weapon].glass || me.equip || me.respawn ? 1 :
+      mix(zoom,1+me.ads*(magnification-1),1-Math.exp(-dt/48));
     const cam=camera(walker,world,me,third,me.ads);
     const motion=reduceMotion.matches?.18:1;
     if (jolt>.001) {
@@ -779,15 +815,17 @@ function createPlay(send,leave,sound,stats) {
       jolt*=Math.exp(-dt/118);
     }
     if (!third) cam.y+=(.063*lastBob*(1-me.ads)-land)*motion;
-    const fx={now,dt,id,view:cam,zoom,third,bounce,flashes,steps,colors,elapsed,objectives:latest.match.objectives,
+    const fx={now,dt,id,actors:players,view:cam,zoom,third:third && cam.distance>6,bounce,flashes,steps,colors,elapsed,objectives:latest.match.objectives,
       supplies,marks:latest.marks||[],grenades:[],blasts:[],throws:throwTimes.map(t=>now-t),
       swayX:swayX*motion,swayY:swayY*motion,land:land*motion,low:frameAverage>38,kick,bob:lastBob*motion,
       fire:clamp(1-(now-fired)/90,0,1),trails,debris:debris.update(now,dt),damage:clamp(1-(now-hurt)/290,0,1)};
+    fx.optic=ArenaPose.optic(me,fx,innerWidth/Math.max(1,innerHeight));
+    if(fx.optic)zoom=fx.zoom=1+fx.optic.amount*(magnification-1);
     projectiles(fx,now);
     renderer.draw(me,players,fx);
     const objective=markers.draw(me,players,fx,latest.match,latest.peers,rendererType);
     if (objective) put('objective',objective);
-    hud(now,me,players);
+    hud(now,me,players,fx.optic);
     if (trails.length && now-trails[0].when>680) trails=trails.filter(t=>now-t.when<=680);
     kick*=Math.exp(-dt/69);land*=Math.exp(-dt/115);
     swayX*=Math.exp(-dt/75);swayY*=Math.exp(-dt/75);

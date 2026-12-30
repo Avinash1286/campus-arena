@@ -154,12 +154,12 @@ const ModelSpace=(()=>{
 const ArenaGear=(()=>{
   const {mesh,paint,pose,PI}=ModelSpace;
   const designs=[
-    {barrel:3.72,grip:1.89,optic:.658,body:'5c625c',guard:'907754'},
-    {barrel:2.38,grip:1.36,optic:.596,body:'383f45',guard:'4c5960'},
+    {barrel:3.72,grip:1.89,optic:.658,body:'5c625c',guard:'907754',glass:{rear:-.238,bore:.234,radius:.17,eye:1.39}},
+    {barrel:2.38,grip:1.36,optic:.596,body:'383f45',guard:'4c5960',glass:{rear:.082,bore:.166,radius:.145,eye:1.21,square:true}},
     {barrel:4.50,grip:2.12,optic:.374,body:'454548',guard:'985638'},
-    {barrel:5.36,grip:1.98,optic:.736,body:'3f4548',guard:'637057'},
+    {barrel:5.36,grip:1.98,optic:.736,body:'3f4548',guard:'637057',glass:{rear:-.933,bore:.347,radius:.37,eye:1.63}},
     {barrel:.91,grip:.1,optic:.215,body:'3e454a',guard:'947252'},
-    {barrel:4.34,grip:2.24,optic:.715,body:'495350',guard:'746a52'}
+    {barrel:4.34,grip:2.24,optic:.715,body:'495350',guard:'746a52',glass:{rear:-.37,bore:.234,radius:.18,eye:1.44}}
   ];
   const black=paint('171c21',2),rubber=paint('24292b',2),steel=paint('4e565c',1),
     alloy=paint('7a8483',1),dark=paint('2c3339',1),edge=paint('828b8c',1),
@@ -801,18 +801,32 @@ const ArenaPose=(()=>{
   function first(p,fx,aspect) {
     const a=animate(p,fx,fx.id),d=ArenaGear.designs[p.weapon],h=d.optic;
     const side=p.weapon===4,scope=p.weapon===3;
-    const ads=p.ads,u=1-ads,k=fx.kick,r=a.handling,e=a.swap;
-    const step=fx.bob,low=fx.land||0;
+    const ads=p.ads,glass=d.glass,align=glass?ramp(.18,.87,ads):0;
+    // Line up the rear glass with the eye before closing the eye relief.
+    // The sight stays on the camera's ray during recoil. The shoulder and
+    // muzzle can still move, and the camera itself carries the view kick.
+    const amount=glass?ramp(.44,1,ads):0,u=(1-ads)*(1-align);
+    const k=fx.kick*(1-.916*align),r=a.handling,e=a.swap;
+    const step=fx.bob,low=(fx.land||0)*(1-align);
     const sway=Math.sin(fx.elapsed*.00276);
-    const sprint=fx.steps[fx.id]?.sprint||0;
+    const sprint=(fx.steps[fx.id]?.sprint||0)*(1-align);
     const z=side?2.476:scope?2.43:2.054;
     const x=((side?.779:1.041)+.046*step-.863*fx.swayX+.021*sway-.323*r-.128*sprint)*u;
-    const y=-(side?.811:1.226)*u-h*ads+.044*Math.abs(step)*u+.017*sway*u+
+    const y=-(side?.811:1.226)*u-h*(1-u)+.044*Math.abs(step)*u+.017*sway*u+
       1.05*fx.swayY*u+.119*r-.642*e+.077*k-.207*sprint-low*.79;
-    const origin=pose([x+.14*a.dip,y-.285*a.dip,z+.47*ads-.188*k+.571*r+.232*e],
+    const relief=(z+.47*ads)*(1-amount)+(glass?.eye||0)*amount;
+    const origin=pose([x+.14*a.dip,y-.285*a.dip,relief-.188*k+.571*r+.232*e],
       u*(-.119-.062*r-.285*sprint-.301*fx.swayX),
       (.056+side*.035)*u+.091*k*(1-ads*.43)+.288*r-.385*e+.021*step*u-.127*a.dip,
       (-.042-.305*fx.swayX+.019*step+.421*r+.182*sprint)*u+.024*k-.106*a.dip);
+    if (amount) {
+      // Recoil pivots at the eyepiece. Preserve the bolt and muzzle
+      // animation without moving the reticle or changing eye relief.
+      const rear=point(origin,[0,h,glass.rear]);
+      origin[12]-=rear[0]*amount;
+      origin[13]-=rear[1]*amount;
+      origin[14]+=(relief+glass.rear-rear[2])*amount;
+    }
     const rig=weaponPose(p,origin,a);
     const fingers=throwHand(rig,a,0);
     // Shoulders stay behind the near plane while the wrists remain in the
@@ -821,8 +835,21 @@ const ArenaPose=(()=>{
     const leftEnd=[-.642*aspect-.497,-2.093-low,.06],rightEnd=[.698*aspect+.531,-1.913,-.112];
     rig.hands.push(limb(leftEnd,support,1.696),limb(rightEnd,palm,1.696),fingers);
     rig.tip=point(origin,[0,.019,d.barrel]);
-    rig.focal=[1.415/Math.max(1,aspect),1.415*Math.min(1,aspect)];
+    const scale=amount ? 1.415*(1-amount)+amount*2*glass.radius*(glass.eye+glass.rear)/glass.bore : 1.415;
+    rig.focal=[scale/Math.max(1,aspect),scale*Math.min(1,aspect)];
+    if (amount) {
+      const q=point(origin,[0,h,glass.rear]),f=.5*scale/q[2];
+      rig.optic={amount,x:q[0]*f,y:-q[1]*f,radius:glass.bore*f,
+        square:!!glass.square,peripheral:1};
+    }
     return rig;
+  }
+  function optic(p,fx,aspect) {
+    if(!ArenaGear.designs[p.weapon]?.glass || !(p.ads>.44) || p.respawn ||
+       (fx.third && fx.view.distance>6))return null;
+    const rig=first(p,fx,aspect);
+    // Both renderers use the same projection of the actual rear bore.
+    return {...rig.optic,rig};
   }
   function character(p,fx,i) {
     const gait=fx.steps[i];
@@ -935,7 +962,7 @@ const ArenaPose=(()=>{
     return {body:bones.map(global),gun:rig.gun.map(global),hands:rig.hands.map(global),
       tip:point(global(pivot),[0,.019,ArenaGear.designs[p.weapon].barrel])};
   }
-  return {first,character,animate};
+  return {first,character,animate,optic};
 })();
 
 // Create the rigs in parallel with downloading the map. Transfer typed buffers
@@ -1171,7 +1198,7 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
     return rig.tip;
   }
   function first(p,fx,aspect) {
-    const rig=ArenaPose.first(p,fx,aspect);
+    const rig=fx.optic?.rig||ArenaPose.first(p,fx,aspect);
     color(fx,fx.id);
     gl.uniform2fv(actor.at('focal'),rig.focal);
     parts(actors[0].gear[p.weapon],rig.gun,3,p.ads>.28?4:-1);
@@ -1193,11 +1220,11 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
       tips[i]=person(p,fx,i,distant);
     }
     effects.draw(fx,tips,view);
-    if (!shoulder && !me.respawn && !(me.weapon===3 && me.ads>.897)) {
+    if (!view.objective && !shoulder && !me.respawn) {
       gl.clear(gl.DEPTH_BUFFER_BIT);
       setup(view,true);
       const tip=first(me,fx,aspect);
-      effects.muzzle(tip,fx.fire,aspect);
+      effects.muzzle(tip,fx.fire,aspect,fx.optic?.rig.focal);
     }
     gl.bindVertexArray(null);
   }

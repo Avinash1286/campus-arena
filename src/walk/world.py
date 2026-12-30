@@ -227,6 +227,7 @@ def make():
     floors.append(solid(*verge.point(u, out), w, dd, verge.SITE[4] + 90) + [top])
     from campus.grounds import bike_parking
     rx0, rx1, low_z, high_z, rise = bike_parking.RAMP      # walkable up to the closed green gate
+    rx0 -= 2  # The concrete wedge in bike_parking.ramp extends west to the street wall.
     boxes.append(solid(rx1 + .65, (low_z + 857) / 2, 1.3, 857 - low_z))
     for i in range(24):
         a = low_z + (high_z - low_z) * i / 24
