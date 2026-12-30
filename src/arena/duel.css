@@ -13,7 +13,14 @@ body.playing>main,body.playing>footer,body.playing>header { visibility:hidden }
 #scene canvas { display:block; object-fit:fill }
 #wash { box-shadow:inset 0 0 15vmin 6vmin #f6371fbb; opacity:0 }
 #scopeMask { opacity:0 }
-#scopeMask svg { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:74vmin; height:74vmin; overflow:visible; filter:drop-shadow(0 0 1px #fff8) }
+#scopeMask svg { position:absolute; left:50%; top:50%; transform:translate(-50%,-50%); width:74vmin; height:74vmin;
+  overflow:visible; stroke:#101617; stroke-width:2.6; filter:drop-shadow(0 0 1px #fffa) }
+#scopeMask path { vector-effect:non-scaling-stroke; stroke-width:clamp(.92px,.19vmin,2.6px) }
+/* Keep the sight clear without repositioning buttons under held fingers. */
+#game.scoping #hint { visibility:hidden }
+@media (max-height:980px) {
+  #game.scoping #objective,#game.scoping #compass { visibility:hidden }
+}
 #game #cross.glass { background:#ff592d; box-shadow:0 0 0 1px #321d10,0 0 5px 1px #ff981ca1 }
 #game #cross.glass::before,#game #cross.glass::after { display:none }
 #radar,#ping { position:absolute; width:clamp(100px,10.8vw,164px); height:auto; aspect-ratio:1; top:var(--top); left:var(--rim) }

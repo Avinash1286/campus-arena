@@ -99,6 +99,52 @@ async function holdSwitch(page, cdp) {
   assert.equal(await page.locator('#guns').isVisible(), true);
 }
 
+async function checkLynx(page, hud) {
+  const state = () => page.evaluate(selector => {
+    // The timed tutorial may have expired. A populated hint exercises the
+    // scope rule independently of the ordinary #hint:empty hiding rule.
+    const prompt = document.createTextNode('Drag to aim');
+    document.querySelector('#hint').append(prompt);
+    const visibility = ['compass','objective','hint'].map(id => getComputedStyle(document.getElementById(id)).visibility);
+    prompt.remove();
+    const controls = [...document.querySelectorAll(selector)].filter(el => el.matches('button,#pad')).map(el => {
+      const {x,y,width,height} = el.getBoundingClientRect();
+      return [el.id,x,y,width,height];
+    });
+    return {controls,visibility};
+  }, hud);
+  const toggle = async active => {
+    await tapAt(page, '#aim');
+    await page.waitForFunction(on => document.querySelector('#game[data-phase=play]')?.classList.contains('scoping') === on &&
+      Number(getComputedStyle(document.querySelector('#scopeMask')).opacity) === Number(on), active);
+  };
+  const before = await state();
+  assert.deepEqual(before.visibility, ['visible','visible','visible']);
+  await toggle(true);
+  const aimed = await state();
+  assert.deepEqual(aimed.visibility, ['hidden','hidden','hidden']);
+  assert.deepEqual(aimed.controls, before.controls);
+  const sight = await page.locator('#scopeMask svg').evaluate(svg => {
+    const {x,y,width,height} = svg.getBoundingClientRect();
+    const {stroke,vectorEffect} = getComputedStyle(svg.querySelector('#etch path'));
+    return {stroke,vectorEffect,width,height,dx:x+width/2-innerWidth/2,dy:y+height/2-innerHeight/2};
+  });
+  assert.equal(sight.stroke, 'rgb(16, 22, 23)');
+  assert.equal(sight.vectorEffect, 'non-scaling-stroke');
+  assert.ok(sight.width > short.height*.6 && sight.height === sight.width);
+  assert.ok(Math.hypot(sight.dx,sight.dy) < .5, 'Lynx reticle moved off the aim point');
+  await tapAt(page, '#scores');
+  await page.locator('#table').waitFor();
+  await tapAt(page, '#table');
+  await page.locator('#table').waitFor({state:'hidden'});
+  assert.equal(await page.getAttribute('#aim', 'aria-pressed'), 'true');
+  await toggle(false);
+  assert.deepEqual(await state(), before);
+  await toggle(true);
+  await tapAt(page, '#menu');
+  await page.locator('#overlay').waitFor();
+}
+
 test('landscape touch controls, scoreboard and six-weapon drawer in a full room', async t => {
   const server = createServer(), peers = [], errors = [];
   attachMultiplayer(server, world);
@@ -203,7 +249,12 @@ test('landscape touch controls, scoreboard and six-weapon drawer in a full room'
   await page.tap('#nextGun');
   await equipped('Kestrel');
 
-  await page.tap('#menu');
+  await holdSwitch(page, cdp);
+  await page.getByRole('button', {name:'Lynx'}).tap();
+  await equipped('Lynx');
+  await resize(page, cdp, short);
+  await checkLynx(page, hud);
+  await resize(page, cdp, compact);
   const settings='#fullscreen,#resume,#camera,#mute,#instructions,#exit,#sensitivity,#loudness';
   await checkLayout(page, compact, settings);
   await resize(page, cdp, notched);

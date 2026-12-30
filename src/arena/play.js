@@ -782,6 +782,7 @@ function createPlay(send,leave,sound,stats) {
     $('wedge').style.transform='rotate('+(hurtYaw-yaw)+'rad)';
     $('cross').style.transform='scale('+(1+kick*.32-me.ads*.14)+')';
     const lens=me.weapon===3 && optic ? clamp((optic.amount-.71)/.29,0,1) : 0;
+    game.classList.toggle('scoping',lens>0 && !counting);
     const etch=$('scopeMask');
     etch.style.opacity=lens;
     if(lens)etch.firstElementChild.style.width=etch.firstElementChild.style.height=
@@ -837,7 +838,7 @@ function createPlay(send,leave,sound,stats) {
     active=false;clear();unlock();cancelAnimationFrame(anim);
     sound.setWorld(null,null);
     document.body.classList.remove('playing');
-    game.hidden=true;delete game.dataset.phase;
+    game.hidden=true;delete game.dataset.phase;game.classList.remove('scoping');
     if (guide.open) guide.close();
   }
   function dispose() {

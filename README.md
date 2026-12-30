@@ -40,7 +40,7 @@ If a connection drops, return in the same tab. The server holds your seat for 20
 | Move and sprint | WASD, hold Shift while moving forward | Left pad, push to the edge to sprint |
 | Look | Click the game, then move the mouse | Drag on the right |
 | Fire | Hold left click or F | Hold Fire and drag to follow a target |
-| Aim down sights | Hold right click | Tap the crosshair |
+| Aim down sights | Hold right click | Tap the crosshair button beside Fire |
 | Jump | Space | Up arrow |
 | Crouch or slide | Hold C, start during a sprint to slide | Tap the down arrow |
 | Change weapon | 1–6, wheel or Q | Tap the double arrows to cycle, hold to pick |
