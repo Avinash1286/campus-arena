@@ -1,0 +1,11 @@
+{
+  "name": "campus-arena-local-stress",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Loopback-only multiroom benchmark for the Campus Arena Worker and local D1",
+  "engines": {"node": ">=22.19.0"},
+  "dependencies": {
+    "miniflare": "5.20261217.1",
+    "ws": "8.23.4"
+  }
+}

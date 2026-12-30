@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Campus Arena · Multiplayer capacity</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark;--bg:#07191c;--panel:#0c2327;--seam:#254245;--white:#ebf6f3;--mute:#a3bcb9;--lime:#cbfa69;--gold:#ffbd7a;--red:#ff9488;--cyan:#71d7cc}
+body{margin:0 auto;width:min(1230px,95%);padding:26px 16px 50px;background:var(--bg);color:var(--white);font:15px/1.52 system-ui,sans-serif;letter-spacing:-.01em}
+header,section,.bar,.cards,.hero,.legend{display:flex;justify-content:space-between;gap:16px;align-items:center}
+header{border-bottom:1px solid var(--seam);padding-bottom:18px}
+.brand{font-size:19px;font-weight:950;letter-spacing:-.6px;font-style:italic;display:flex;gap:4px;align-items:center}
+.brand svg{margin-right:6px}strong,.accent{color:var(--lime)}
+.small,thead,.tag,select,button,summary{font:600 12px/1.5 ui-monospace,'Liberation Mono',monospace;letter-spacing:.03em}
+.tag,.small{color:var(--mute);text-transform:uppercase}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(36px,4.7vw,68px);letter-spacing:-.054em;line-height:1.02;max-width:860px;margin:14px 0 18px}
+h2{font-size:23px;letter-spacing:-.035em;line-height:1.22}
+p{max-width:82ch;color:var(--mute)}.hero{margin:36px 0;align-items:flex-end;flex-wrap:wrap}
+.hero p{font-size:16px}.chip{display:inline-block;background:#112d2f;color:var(--cyan);padding:5px 10px;border-radius:4px}
+.cards{align-items:stretch;margin-bottom:34px;flex-wrap:wrap}
+.card,section,aside{border:1px solid var(--seam);background:var(--panel);border-radius:10px;padding:22px}
+.card{flex:1 1 240px;border-top:3px solid var(--cyan)}
+.card:first-child{border-top-color:var(--lime)}.card:nth-child(2){border-top-color:var(--gold)}
+.big{font-size:44px;font-weight:760;line-height:1.35;letter-spacing:-.05em;font-variant-numeric:tabular-nums}
+.card p,aside p{font-size:14px}
+section{margin-top:18px;display:block}
+.bar{flex-wrap:wrap;margin-bottom:12px}
+button,select{padding:9px 13px;border:1px solid #406266;color:var(--white);border-radius:5px;background:#0d292c;cursor:pointer}
+button:hover,select:hover{border-color:var(--cyan)}
+button:focus-visible,select:focus-visible,summary:focus-visible{outline:2px solid var(--white);outline-offset:4px}
+button[aria-pressed=true]{background:var(--lime);border-color:var(--lime);color:#172716}
+.controls{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+#wrapper{margin-top:18px;overflow-x:auto}#plot{display:block;width:100%;min-width:515px}
+.legend{justify-content:start;flex-wrap:wrap;font-size:13px;color:var(--mute);gap:8px 18px}
+.legend b{margin-right:5px}.scroll{max-height:540px;overflow:auto;scrollbar-color:#496467 var(--panel);margin-top:15px}
+table{border-spacing:0;width:100%;font-size:13px;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+th,td{padding:11px 12px;border-bottom:1px solid var(--seam)}
+th{color:var(--mute);background:#102e30;position:sticky;top:0;z-index:1;text-transform:uppercase}
+th:first-child,td:first-child{text-align:left}td:first-child{font-weight:650}
+tbody tr:hover{background:#133236}td.right{text-align:right}.left{text-align:left}
+.badge{font:600 12px/1 ui-monospace,monospace;border-radius:4px;display:inline-block;background:#153638;padding:6px 9px;color:var(--mute)}
+.Pass{color:var(--lime);background:#233c29}.Miss,.Aborted{color:var(--red);background:#3d2d2a}.Generator,.warn{color:var(--gold)}
+.detail{margin:11px 0 0;font-size:13px}
+#foot{margin-top:28px;padding-top:15px;border-top:1px solid var(--seam);color:var(--mute)}
+.explain{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:18px}
+aside{background:#0b2022}aside h2{font-size:18px;margin-bottom:10px}
+summary{cursor:pointer;color:var(--cyan);padding:6px 0}details[open] summary{margin-bottom:12px}
+.method{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;font-size:14px}
+code{color:var(--white);overflow-wrap:anywhere}
+@media(max-width:760px){body{padding:18px 9px 28px}.bar,.hero{gap:10px}.hero{margin:24px 0}.cards,.explain{gap:10px}.card{flex:1 1 100%;padding:15px}.big{font-size:33px}section,aside{padding:15px}.method,.explain{grid-template-columns:1fr}header{align-items:flex-start}.small{font-size:10px}header .small{max-width:47%;text-align:right}.brand{font-size:16px}select{max-width:100%}h2{font-size:20px}}
+@media print{html{print-color-adjust:exact}body{width:100%}.scroll{max-height:none;overflow:visible}table{font-size:9px}td,th{padding:4px}.controls,#experiments{display:none}section,.cards{break-inside:avoid}}
+</style>
+</head>
+<body>
+<header><div class="brand"><svg width="29" height="24" viewBox="0 0 34 28" aria-hidden="true"><path d="M0 27 16 1h7L7 27zm10 0L25 4l9 23H18l4-6h4l-2-5-7 11z" fill="#cbfa69"/></svg>CAMPUS <strong>ARENA</strong></div><div class="small" id="date">Multiplayer engineering</div></header>
+<main>
+<div class="hero"><div><span class="small chip">Local stress test · Release 1.0.0</span><h1>How many players<br>can play at once?</h1><p id="intro"></p></div><div class="small" id="runtime"></div></div>
+<div class="cards">
+<div class="card"><div class="tag">Largest full-room pass</div><div class="big" id="peak"></div><p id="peakText"></p></div>
+<div class="card"><div class="tag">First repeatable slowdown</div><div class="big" id="cliff"></div><p id="cliffText"></p></div>
+<div class="card"><div class="tag">In-memory Node comparison</div><div class="big" id="node"></div><p id="nodeText"></p></div>
+</div>
+<section>
+<div class="bar"><h2>Eight-player rooms on the Worker</h2><div class="controls" id="chartButtons"><button data-k="rttP95" aria-pressed="true">Reply time</button><button data-k="gapP95" aria-pressed="false">Update gap</button><button data-k="freshHz" aria-pressed="false">Updates / s</button></div></div>
+<p id="chartNote"></p>
+<div id="wrapper"><svg id="plot" role="img" viewBox="0 0 1000 294"></svg></div>
+<div class="legend"><span><b class="accent">●</b>All checks passed</span><span><b style="color:var(--red)">●</b>One or more missed</span><span><b style="color:var(--cyan)">━</b>Median per load</span><span><b class="warn">┄</b>Target</span></div>
+<div class="scroll"><table><thead><tr><th>Players</th><th>Rooms</th><th>Passed</th><th>Updates / s</th><th>Gap p95</th><th>Reply p95</th><th>Input ack p95</th><th>Ticks / s</th><th>Resets</th></tr></thead><tbody id="loadTable"></tbody></table></div>
+<p class="detail" id="chartFoot"></p>
+</section>
+<div class="explain">
+<aside><h2>What's slowing down?</h2><p id="profile"></p></aside>
+<aside><h2>Do shots register?</h2><p id="shots"></p></aside>
+<aside><h2>Room size matters</h2><p id="duels"></p></aside>
+<aside><h2>How to use these figures</h2><p>The server and players shared a single local machine. Public player limits need separate staging measurements with remote clients and service quotas. The strongest candidate for a scaling change is to keep each active match on one stateful server and save only durable records in D1.</p></aside>
+</div>
+<section id="experiments"><div class="bar"><h2>All trials</h2>
+<div class="controls">
+<select id="group" aria-label="Select experiment"><option value="">All experiments</option></select>
+<select id="results" aria-label="Filter status"><option value="">All outcomes</option><option>Pass</option><option>Miss</option><option>Generator</option><option>Aborted</option></select>
+<select id="order" aria-label="Sort by"><option value="players">By player count</option><option value="at">Chronological</option><option value="rttP95">Slowest replies</option><option value="gapP95">Largest gaps</option></select></div></div>
+<p id="tally"></p>
+<div class="scroll"><table><thead><tr><th>Experiment</th><th>Players</th><th>Rooms × seats</th><th>Time</th><th>Status</th><th>Updates / s</th><th>Gap p95</th><th>Reply p95</th><th>Ack p95</th><th>Ticks / s</th><th>Errors</th><th>Resets</th><th>Shots</th><th>Server CPU</th><th>VM steal</th><th>Trial</th><th>Notes</th></tr></thead><tbody id="allTable"></tbody></table></div>
+<p class="detail">Scroll horizontally for resources and failure reasons. “Generator” indicates a test client scheduling or CPU limit. These measurements and aborted runs are visible for diagnosis and excluded from the capacity summaries. Reset totals above count the measurement window. The CSV separates warm-up resets where available.</p>
+</section>
+<section><details open><summary>Measurement guide</summary><div class="method">
+<p><strong>Workload.</strong> Scripted players create and join private loopback rooms, then move, fight, swap weapons, throw grenades and vote on rematches. Standard full rooms use Flag run for sustained combat. The duel group uses Free-for-all. The shot drill fires the Bison upwards once per second per player, avoiding damage and reloads.</p>
+<p><strong>Pass criteria.</strong> At least 95% of players must each receive 15 fresh updates per second. At least 95% must see the simulation advance by 59 ticks per second. The 95th percentile must stay below 100 ms between updates and 150 ms per reply. Under 0.1% of measured exchanges may fail. Setup, state, disconnect and cleanup failures also count.</p>
+<p><strong>Latency.</strong> A 150 ms p95 means 95% of samples took at most 150 ms. Reply times measure successful gameplay requests on the Worker, and periodic ping responses on Node. Compare update gaps and input acknowledgement delays across backends. Acknowledgements track the latest input sequence seen by the server. No graphics or audio playback was timed.</p>
+<p><strong>Controls.</strong> The Worker uses the distributed game bundle on local workerd with Miniflare and one SQLite-backed D1 database. The LAN server keeps state in Node memory. Throughput runs omit only local movement and contact prediction. Additional instrumentation, fallback HTTP, synthetic delay, endurance and shot-count trials are separate groups.</p>
+<p><strong>Sampling.</strong> The clean runs include successful and unsuccessful trials. Each run uses fresh rooms and warm-up. Timing samples pool the clients before each percentile is calculated. Summary figures use the median across comparable trials. Every run has equal weight. Failures include rejected requests and requests without replies at stream reset. End-of-window requests still in flight stay out of both counts.</p>
+<p><strong>Limitations.</strong> CPU is a percentage of one logical core for the server process. Worker figures include the local D1 emulator. VM steal measures CPU time lost to the host across virtual CPUs. Above 0.5% skipped steps, over 16 ms p95 generator delay, or over 90% CPU in one generator, a result is flagged. Exact resource use and scheduling vary across machines.</p>
+</div></details></section>
+</main>
+<footer id="foot"></footer>
+<noscript>Enable JavaScript to read this offline report or open the accompanying CSV.</noscript>
+<script>
+'use strict';
+const data=/* EMBEDDED_TRIALS */[];
+const $=id=>document.getElementById(id), set=(id,text)=>$(id).textContent=text;
+const measured=r=>r.result==='Pass'||r.result==='Miss', good=r=>r.result==='Pass', total=(a,k)=>a.reduce((s,r)=>s+(r[k]||0),0);
+const fmt=(n,s='')=>Number.isFinite(n)?n.toLocaleString('en-US',{maximumFractionDigits:2})+s:'—';
+const ms=n=>fmt(n,' ms');
+const median=(a,k)=>{const v=a.map(x=>x[k]).filter(Number.isFinite).sort((x,y)=>x-y);return v.length?(v[Math.floor((v.length-1)/2)]+v[Math.floor(v.length/2)])/2:null;};
+const sizes=a=>[...new Set(a.map(r=>r.players))].sort((x,y)=>x-y);
+const only=group=>data.filter(r=>r.group===group&&measured(r));
+const full=only('Full rooms'),lan=only('LAN');
+const loads=sizes(full).map(n=>{const rows=full.filter(r=>r.players===n);return {n,rows,pass:rows.filter(good).length};});
+const pick=(id,load,msg)=>{set(id,load?load.n+' players':'—');set(id+'Text',msg);};
+const largest=loads.filter(l=>l.pass>0).at(-1);
+const first=loads.find(l=>l.rows.length>=2&&l.pass===0&&(!largest||l.n>largest.n));
+const maxLan=sizes(lan.filter(good)).at(-1);
+pick('peak',largest,largest?largest.pass+' of '+largest.rows.length+' comparable runs at this level met every target. A peak can overstate reliable capacity.':'No full-room pass recorded.');
+pick('cliff',first,first?'All '+first.rows.length+' comparable trials missed at this load. The median p95 reply time reached '+ms(median(first.rows,'rttP95'))+'.':'More repeats needed to confirm a threshold.');
+pick('node',maxLan&&{n:maxLan},maxLan?'Largest passing LAN trial with full prediction. This server uses a separate WebSocket implementation.':'No clean LAN pass recorded.');
+const limited=data.filter(x=>x.result==='Generator').length, aborted=data.filter(x=>x.result==='Aborted').length;
+const sys=data.find(x=>x.bundle);
+set('intro','Measurements from the release Worker and a local D1 database. All traffic stayed on loopback. These numbers describe this test machine and workload. They cannot establish the capacity of the public site.');
+set('runtime',data.length+' trials · '+fmt(Math.round(total(data.filter(x=>x.result!=='Aborted'),'seconds')/60))+' min measured');
+set('date','Local results  /  '+(data[0]?.at?.slice(0,10)||''));
+set('foot','Campus Arena 1.0.0 · '+(sys?.cpuModel||'Local CPU')+' · Tested Worker SHA-256 '+(sys?.bundle?.slice(0,16)||'unavailable')+'…  ·  '+limited+' generator-limited trials · '+aborted+' aborted');
+function add(id,cells,badge=-1){
+  const tr=$(id).insertRow();
+  cells.forEach((s,i)=>{
+    const td=tr.insertCell();
+    if(i===0||i>14)td.className='left';
+    if(i!==badge){td.textContent=s;return;}
+    const span=document.createElement('span');span.className='badge '+s;span.textContent=s;td.append(span);
+  });
+}
+for(const l of loads){
+  const a=l.rows,m=k=>median(a,k);
+  add('loadTable',[l.n,l.n/8,l.pass+' / '+a.length,fmt(m('freshHz')),ms(m('gapP95')),ms(m('rttP95')),ms(m('ackP95')),fmt(m('tickHz')),total(a,'resets')]);
+}
+set('chartFoot','Only standard full-room Worker combat trials with healthy generators appear here. Rates and timing figures are medians of run results. Resets are totals. Full-room trials excluded from this table due to generator limits or aborts include '+data.filter(r=>r.group==='Full rooms'&&!measured(r)).length+' runs.');
+const def={
+  rttP95:[150,'ms','95th-percentile time for a successful gameplay reply. The target is under 150 ms.'],
+  gapP95:[100,'ms','95th-percentile delay between distinct game states. The target is under 100 ms.'],
+  freshHz:[15,'Hz','Average fresh game states per second. The pass check applies to individual players, with a target of 15 per second for at least 95% of them.']
+};
+function draw(k){
+  const [goal,unit,desc]=def[k]; set('chartNote',desc);
+  document.querySelectorAll('[data-k]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.k===k));
+  const svg=$('plot');svg.replaceChildren();svg.setAttribute('aria-label',desc+' Full values follow in the table.');
+  const g=(type,props,txt)=>{
+    const el=document.createElementNS('http://www.w3.org/2000/svg',type);
+    for(const [k,v] of Object.entries(props))el.setAttribute(k,v);
+    if(txt!=null)el.textContent=txt;
+    svg.append(el);return el;
+  };
+  const label=(x,y,t,anchor='middle',fill='#a3bcb9')=>g('text',{x,y,'text-anchor':anchor,fill,'font-size':15,'font-family':'monospace'},t);
+  const high=Math.max(goal,...full.map(r=>r[k]||0));
+  const step=[1,2,5,10,25,50,100,150,200,250,400,500,750,1000,1250,1500].find(s=>s*4>=high*1.03)||2000;
+  const x=i=>100+(loads.length===1?415:830*i/Math.max(1,loads.length-1)),y=n=>244-218*n/(4*step);
+  for(let j=0;j<=4;j++){
+    const yy=y(j*step);g('line',{x1:75,x2:965,y1:yy,y2:yy,stroke:'#28464b'});
+    label(65,yy+5,fmt(j*step),'end');
+  }
+  g('line',{x1:75,x2:965,y1:y(goal),y2:y(goal),stroke:'#ffbd7a','stroke-width':1.7,'stroke-dasharray':'5 5'});
+  g('polyline',{points:loads.map((l,i)=>x(i)+','+y(median(l.rows,k))).join(' '),stroke:'#71d7cc','stroke-width':2.4,fill:'none'});
+  loads.forEach((l,i)=>{
+    label(x(i),271,l.n,'middle','#ebf6f3');
+    l.rows.forEach((r,j)=>{
+      const el=g('circle',{cx:x(i)+(j-(l.rows.length-1)/2)*Math.min(10,48/l.rows.length),cy:y(r[k]),r:5.8,fill:good(r)?'#cbfa69':'#ff9488',stroke:'#07191c','stroke-width':1.5});
+      const title=document.createElementNS(svg.namespaceURI,'title');
+      title.textContent=r.trial+' · '+fmt(r[k])+' '+unit+' · '+r.result;el.append(title);
+    });
+  });
+  label(26,15,unit);label(520,293,'Concurrent players');
+}
+draw('rttP95');
+$('chartButtons').onclick=e=>{if(e.target.dataset.k)draw(e.target.dataset.k);};
+const prof=only('D1 timings').filter(r=>r.appendMean>0).sort((a,b)=>b.players-a.players)[0];
+set('profile',prof?'At '+prof.players+' players, a timed run averaged '+ms(prof.rttMean)+' per reply and '+ms(prof.appendMean)+' awaiting a D1 append. This includes queueing, local storage, scheduling and copying. The timer covers more than SQL execution.':'Every Worker gameplay poll appends a command to the room journal and requests the updated state from D1.');
+const shots=only('Shot drill').filter(r=>r.drillShots>0), biggest=[...shots].sort((a,b)=>b.players-a.players)[0];
+set('shots',biggest?fmt(total(shots,'serverShots'))+' server-confirmed shots for '+fmt(total(shots,'drillShots'))+' scheduled clicks across '+shots.length+' measured drills. At '+biggest.players+' players, one run had '+ms(biggest.ackP95)+' p95 acknowledgement delay. Counts alone cannot establish hit accuracy or smoothness.':'No measured drill available.');
+const duels=only('Duels').filter(r=>r.players===8),oneRoom=full.filter(r=>r.players===8);
+set('duels',duels.length&&oneRoom.length?'At eight players, median p95 reply time was '+ms(median(oneRoom,'rttP95'))+' in a single Flag run room and '+ms(median(duels,'rttP95'))+' across four duels. The client polls faster in small rooms. Modes and combat can differ too.':'The client requests more frequent updates per player in smaller rooms, so the same player count can produce different server loads.');
+for(const name of [...new Set(data.map(r=>r.group))].sort())$('group').add(new Option(name,name));
+function filter(){
+  const group=$('group').value,state=$('results').value,key=$('order').value;
+  const items=data.filter(r=>(!group||r.group===group)&&(!state||r.result===state)).sort((a,b)=>key==='at'?a.at.localeCompare(b.at):key==='players'?a.players-b.players:(b[key]||0)-(a[key]||0));
+  set('tally',items.length+' of '+data.length+' trials · '+items.filter(good).length+' passed · '+items.filter(measured).length+' with healthy generators');
+  $('allTable').replaceChildren();
+  for(const r of items)add('allTable',[r.group+(r.addedRTT?' +'+r.addedRTT+' ms':''),r.players,r.rooms+' × '+r.seats,r.seconds+' s',r.result,fmt(r.freshHz),ms(r.gapP95),ms(r.rttP95),ms(r.ackP95),fmt(r.tickHz),fmt(r.errorsPct,'%'),fmt(r.resets),fmt(r.serverShots),fmt(r.serverCPU,'%'),fmt(r.vmStealPct,'%'),r.trial,r.reasons||'—'],4);
+}
+for(const id of ['group','results','order'])$(id).onchange=filter;
+filter();
+</script>
+</body>
+</html>

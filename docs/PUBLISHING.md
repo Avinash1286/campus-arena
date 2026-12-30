@@ -40,3 +40,17 @@ After 6.5 seconds of silence, a hosted seat is considered disconnected. A discon
 ## Node server
 
 `npm start` binds loopback by default and uses WebSockets at `/ws`. `npm run lan` enables local-network invites. This process keeps rooms in memory and closes them on restart. When hosting behind a TLS proxy, set `PUBLIC_ORIGIN` to the external HTTPS origin and forward WebSocket upgrades. Serve only the generated routes. The server maps `/` to `dist/arena/`, `/passport/` to `dist/campus-passport/` and `/walk/` to `build/walk/index.html`.
+
+### Moving to AWS
+
+For the first deployment, build with `npm run build` and run one Node process. The Node server uses the default WebSocket client in `dist/arena`. The separate `npm run build:site` step builds the Worker client for Sites and D1. Keep that client out of the Node deployment.
+
+With a TLS reverse proxy on the same instance, replace the example origin with the exact HTTPS origin of the game.
+
+```sh
+HOST=127.0.0.1 PORT=3001 PUBLIC_ORIGIN=https://game.example.com npm start
+```
+
+Forward requests on the same hostname, including the WebSocket upgrade on `/ws`. If an AWS load balancer or a separate container connects to the process, bind to `0.0.0.0` and restrict the backend port to that trusted network path. Use HTTPS for browser access. Keep secrets outside the repository.
+
+Room ownership lives in the Node process. Multiple instances or clustered workers require routing everyone with the same invite to the same room owner. Per-browser stickiness alone can send friends to different servers. Plan for restarts to end active matches. [Local measurements](LOCAL-RESULTS.md) give a starting point for staging, with no guarantee of capacity on a particular instance.

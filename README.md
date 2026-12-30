@@ -2,6 +2,8 @@
 
 An independent game project built on the full [Thapathali Campus Passport](https://github.com/baduneev/thapathali-campus-passport/tree/70779fbee211943a2059b027eb21acd8c05b8f1a) foundation by Neev Badu and contributors.
 
+For a new checkout, start with [Build on a fresh machine](#build-on-a-fresh-machine). The built-in Node server runs the game and multiplayer on the same port. See [Node hosting](docs/PUBLISHING.md#node-server) and [local capacity measurements](docs/LOCAL-RESULTS.md) for deployment planning.
+
 ## Play with friends
 
 1. Open [Campus Arena](https://campus-arena-duels.abinashyadav3-141.chatgpt.site/). Choose a mode and the maximum room size. For a duel, choose **Free-for-all** and **2**.
@@ -102,6 +104,7 @@ On Windows use `py -3.11 -m venv .venv` and `.venv\Scripts\python.exe -m pip ins
 - `npm run test:arena:browser` checks desktop, touch, invite links, reconnects, eight browser guests and the sound bank. Use a local Chromium executable. Set `CHROMIUM` to its path if needed.
 - `npm run test:arena:webgl` draws the full 3D scene with Chromium's software WebGL backend. It checks first-person hands, the shoulder camera and indirect light. It also compares the Lynx glass to a separate 6× reference render and checks that the surroundings stay at 1×.
 - `npm run bench:arena` simulates eight clients at several latency and jitter levels. The output measures the simulation and transport, independently of graphics performance.
+- [Local multiplayer stress tests](tools/stress/README.md) measure live rooms against an isolated Worker with local D1 or the Node WebSocket server. The runner starts its own loopback server and accepts no external targets.
 - `npm run art:arena` uses Chromium to bake Lite weapon and character sprites after a model change. Rebuild the arena to serve the new sprites.
 - `npm run art:roam` regenerates the unarmed Free roam character sheet for Lite graphics.
 - `npm run art:loadout` renders the starting-weapon images with Blender from the same weapon meshes.
