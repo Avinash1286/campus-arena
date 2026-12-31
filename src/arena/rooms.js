@@ -44,6 +44,11 @@
   $('nick').value=stored('nick')||'';
   $('quality').value=stored('graphics')||'auto';
   $('quality').onchange=()=>stored('graphics',$('quality').value);
+  // The same world is needed for every mode. On the static release, use
+  // the time spent in the launcher to fetch it behind the visible artwork.
+  if (document.documentElement.dataset.socket && !navigator.connection?.saveData) {
+    play.worldData('low').catch(()=>{});
+  }
   $('guideClose').onclick=()=>$('guide').close();
   $('help').onclick=$('instructions').onclick=()=>$('guide').showModal();
   $('guide').onclick=e=>{if(e.target===$('guide')) $('guide').close();};
@@ -175,6 +180,9 @@
     display.enter();sound.unlock();
     stored('nick',name);$('error').hidden=true;
     busy(true);graphics=null;
+    // Overlap a cold map request with room entry. A rejected join must
+    // never start a renderer or take a seat just to preload a level.
+    if (!practice) play.worldData().catch(()=>{});
     connect({type:'enter',version:ArenaWire.VERSION,create,name,code,capacity:+$('capacity').value,mode:preferredMode,...(hunt?{hunt:true}:{}),
       token:create?null:stored('seat:'+code)},practice);
   }

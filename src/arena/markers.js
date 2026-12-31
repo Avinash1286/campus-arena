@@ -6,6 +6,7 @@ function createArenaMarkers(canvas) {
   const {TEAM_NAMES,TEAM_COLORS}=ArenaRules;
   const color=side=>TEAM_COLORS[side] || '#fff4b9';
   const TAU=2*Math.PI;
+  const circle=Array.from({length:45},(_,j)=>[Math.cos(j*TAU/44),Math.sin(j*TAU/44)]);
   const pingTone='#7feaff',cardinals=['N','NE','E','SE','S','SW','W','NW'];
   function locator(ctx,r) {
     ctx.beginPath();ctx.moveTo(0,-r);ctx.lineTo(r,0);ctx.lineTo(0,r);ctx.lineTo(-r,0);ctx.closePath();
@@ -224,10 +225,10 @@ function createArenaMarkers(canvas) {
     if(canvas.width!==Math.round(W*ratio))canvas.width=Math.round(W*ratio);
     if(canvas.height!==Math.round(H*ratio))canvas.height=Math.round(H*ratio);
     g.setTransform(ratio,0,0,ratio,W*ratio/2,H*ratio/2);
-    // Most free-for-all frames have no visible opponent. Avoid clearing
-    // an already transparent, full-resolution overlay on every such frame.
+    // Keep the overlay transparent until something actually draws. Even
+    // team modes may have no visible tags, objectives or pings.
     if(visible)g.clearRect(-W/2,-H/2,W,H);
-    visible=teams;
+    visible=false;
     const {view,optic}=fx,lite=quality==='lite';
     const focal=H*(lite?.675:.6975)*Math.min(1,Math.max(lite?.62:.66,W/H));
     const unit=Math.min(W,H),cx=(optic?.x||0)*unit,cy=(optic?.y||0)*unit;
@@ -302,6 +303,7 @@ function createArenaMarkers(canvas) {
         (a,b)=>a>=left && a<=right && b>=top && b<=bottom && fits(screen.through,a,b,w,h),!!optic);
       if(!box)return;
       if(!stick)badgeBoxes.push({x,y,w,h});
+      visible=true;
       x=box.x;y=box.y-h+r+1;
       g.save();
       g.translate(x,y);
@@ -319,6 +321,7 @@ function createArenaMarkers(canvas) {
     // A segment can cross the entire sight even when both endpoints lie
     // outside it. Project the full ring into each clipped view separately.
     function ring(b,through=false) {
+      visible=true;
       let zoom=0;
       if(optic) {
         g.save();
@@ -340,8 +343,8 @@ function createArenaMarkers(canvas) {
       }
       g.strokeStyle=color(b.owner);g.lineWidth=2.5;g.beginPath();
       let started=false;
-      for(let j=0;j<=44;j++) {
-        const t=j*TAU/44,q=project(b.x+Math.cos(t)*b.radius,b.y+.35,b.z+Math.sin(t)*b.radius,false,zoom);
+      for(let j=0;j<circle.length;j++) {
+        const point=circle[j],q=project(b.x+point[0]*b.radius,b.y+.35,b.z+point[1]*b.radius,false,zoom);
         if(!q) {started=false;continue;}
         if(started)g.lineTo(q.x,q.y);
         else g.moveTo(q.x,q.y);
@@ -394,10 +397,14 @@ function createArenaMarkers(canvas) {
       const ally=teams && p.team===me.team;
       // Fade by walking distance so switching cameras doesn't change who
       // can be identified. Only label locals within about twenty metres.
-      const d=roaming?Math.hypot(p.x-me.x,p.y-me.y,p.z-me.z):Math.hypot(p.x-view.x,p.y-view.y,p.z-view.z);
-      if(roaming && d>=125)continue;
+      const from=roaming?me:view,dx=p.x-from.x,dy=p.y-from.y,dz=p.z-from.z;
+      // Distant enemies cannot receive a label even if visible in a scope.
+      // Distant allies can still have a direction arrow.
+      const max=roaming?125:optic?340:220;
+      if(!ally && dx*dx+dy*dy+dz*dz>max*max)continue;
       const screen=project(p.x,p.y+(roaming?1.55:2.33),p.z);
       if(!screen || screen.edge)continue;
+      const d=Math.hypot(dx,dy,dz);
       const range=roaming?125:screen.through?340:220;
       // The shoulder camera and the player's eyes must both clear cover.
       // A teammate behind a wall keeps only the familiar navigation arrow.

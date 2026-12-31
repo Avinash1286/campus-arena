@@ -155,7 +155,7 @@ def _scenery(destination, points, faces, colors, shadow, offset, unit):
     data[:, :18] = coords[order].view('u1').reshape(-1, 18)
     data[:, 20:23] = rgb[order]
     data[:, 23] = 255
-    with destination.open('wb') as out, gzip.GzipFile(fileobj=out, filename='', mode='wb', mtime=0, compresslevel=5) as file:
+    with destination.open('wb') as out, gzip.GzipFile(fileobj=out, filename='', mode='wb', mtime=0, compresslevel=9) as file:
         file.write(struct.pack('<4sIII', b'ALS1', len(chunks), len(data), 0))
         file.write(chunks.tobytes())
         file.write(data.T.tobytes())

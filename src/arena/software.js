@@ -77,6 +77,20 @@ function liteLampMap(map) {
   }
 }
 
+// Both renderers use gzip. The static package also delta-codes a few large
+// byte streams. Restore them in place, without a second full mesh allocation.
+async function unpackArenaAsset(name) {
+  const r=await fetch(name);
+  if(!r.ok)throw Error('Missing '+name);
+  const bytes=await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+  const delta=/-d([14])-\w+\.bin$/.exec(name);
+  if(delta) {
+    const data=new Uint8Array(bytes),stride=Number(delta[1]);
+    for(let i=stride;i<data.length;i++)data[i]+=data[i-stride];
+  }
+  return bytes;
+}
+
 // Low-memory software view for browsers without hardware WebGL. The build
 // supplies a reduced, lit mesh from the same model. The original prism view
 // remains available if the browser does not support the WebAssembly module.
@@ -96,7 +110,7 @@ async function createSoftwareView(walker) {
   }
   const [{instance},bytes,ground,ridge]=await Promise.all([
     request('raster.wasm').then(r=>r.arrayBuffer()).then(data=>WebAssembly.instantiate(data)),
-    request('lite.bin').then(r=>new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer()),
+    unpackArenaAsset('lite.bin'),
     image('ground.webp',2560,1024),image('ridge.webp',2048,512)
   ]);
   const [tag,batches,count]=new Uint32Array(bytes,0,3);
@@ -117,14 +131,18 @@ async function createSoftwareView(walker) {
   const map=65536,tris=map+batches*32,floor=tris+count*24,sky=floor+2560*1024*4;
   const palette=sky+2048*512*4,lamps=palette+768;
   const frame=lamps+768*512,tiles=frame+8*maxPixels;
-  let heap,imageData=null,previous=null,cached=false,backup=null;
+  // Magnified sights alternate two projections every frame. Cache them
+  // independently so a stationary sight never evicts the peripheral view.
+  // Both views still use one WASM buffer for the moving scene.
+  const main={},sight={};
+  let heap,view=main;
   function reserve(end) {
     const memory=renderer.memory;
     const extra=end-memory.buffer.byteLength;
     if(extra>0)memory.grow(Math.ceil(extra/65536));
     heap=new Uint8Array(memory.buffer);
     // Growing memory detaches the canvas pixel view, even during a draw.
-    imageData=null;
+    main.image=sight.image=null;
   }
   // Reserve poses eight at a time. Unused animation slots stay unallocated.
   reserve(Math.max(floor+count*24,tiles+8*tileSize));
@@ -147,7 +165,7 @@ async function createSoftwareView(walker) {
   let lighting,hasLamps=false;
   function relight(light) {
     lighting=light;
-    previous=null;
+    main.pose=sight.pose=null;
     upload(ridge,sky,light);
     if(light)heap.set(light.table,palette);
     if(light?.night && !hasLamps) {
@@ -160,8 +178,8 @@ async function createSoftwareView(walker) {
       -(light?.sun[0]??-1.12),-(light?.sun[1]??.57));
   }
   relight(liteDaylight());
-  let width=0,height=0,compact=false;
-  function begin(eye,w,h,f,S,C,U,V,reduceDetail=false) {
+  let compact=false;
+  function begin(eye,w,h,f,S,C,U,V,reduceDetail=false,optical=false) {
     if(!Number.isInteger(w) || !Number.isInteger(h) || w<1 || h<1 || w*h>maxPixels)
       throw Error('Invalid software framebuffer dimensions');
     const light=liteDaylight();
@@ -176,34 +194,42 @@ async function createSoftwareView(walker) {
         if(reach<=156)table[8*i+6]=reduceDetail?reach*.55:reach;
       }
       compact=reduceDetail;
-      previous=null;
+      main.pose=sight.pose=null;
     }
-    if(w!==width || h!==height) {
-      width=w;height=h;
-      imageData=previous=backup=null;
+    // Cached older rasterizers cannot switch cameras without redrawing.
+    const previousView=view;
+    view=optical && renderer.camera?sight:main;
+    if(w!==view.width || h!==view.height) {
+      view.width=w;view.height=h;
+      view.image=view.pose=view.backup=null;
     }
     const pose=[eye.x,eye.y,eye.z,S,C,U,V,f];
     const size=4*w*h;
-    if(previous && pose.every((p,i)=>Math.abs(p-previous[i])<.000001)) {
-      if(cached) {
-        heap.set(backup,frame);
+    const switched=view!==previousView;
+    if(view.pose && pose.every((p,i)=>switched?p===view.pose[i]:Math.abs(p-view.pose[i])<.000001)) {
+      if(view.cached) {
+        if(switched)renderer.camera(frame,frame+size,w,h,f,eye.x,eye.y,eye.z,S,C,U,V);
+        heap.set(view.backup,frame);
         return;
       }
-      cached=true;
-    } else {previous=pose;cached=false;}
+      // Cap the extra lens copy at 1 MiB. Oversized optics still render
+      // at their full resolution and do not invalidate the main view.
+      view.cached=view===main || 2*size<=1048576;
+    } else {view.pose=pose;view.cached=false;}
     const base=Math.min(eye.y-.65,walker.floor([eye.x,eye.z]));
     renderer.render(frame,frame+size,w,h,floor,sky,f,eye.x,eye.y,eye.z,base,S,C,U,V,map,batches,tris);
     // Keep the pristine landscape only once aim holds for two frames.
     // Adjacent color and depth spans can be restored with a single copy.
-    if(cached) {
-      if(!backup)backup=new Uint8Array(2*size);
-      backup.set(heap.subarray(frame,frame+2*size));
+    if(view.cached) {
+      view.pose=pose;
+      if(!view.backup)view.backup=new Uint8Array(2*size);
+      view.backup.set(heap.subarray(frame,frame+2*size));
     }
   }
   function show(g) {
-    if(!imageData)
-      imageData=new ImageData(new Uint8ClampedArray(heap.buffer,frame,width*height*4),width,height);
-    g.putImageData(imageData,0,0);
+    const {width,height}=view;
+    view.image??=new ImageData(new Uint8ClampedArray(heap.buffer,frame,width*height*4),width,height);
+    g.putImageData(view.image,0,0);
   }
   function pose(index,bytes) {
     if(!Number.isInteger(index) || index<0 || index>=capacity || bytes.length!==tileSize)

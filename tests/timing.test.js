@@ -19,7 +19,8 @@ const noop=()=>{};
 async function session(game=ArenaGame.createDuel(world)) {
   let frame,now=1000;
   const inputs=[],keys={},elements={},sounds=[],pointer={};
-  const canvas=new Proxy({},{get:()=>noop});
+  const navigation={radar:0,compass:0};
+  const canvas=new Proxy({drawImage(){navigation.radar++;}},{get:(obj,key)=>obj[key]??noop});
   const element=()=>({dataset:{},classList:{add:noop,remove:noop,toggle:noop,contains:()=>false},
     style:{setProperty:noop},firstElementChild:{style:{}},getContext:()=>canvas,
     focus:noop,addEventListener:noop,setAttribute:noop,append:noop,replaceChildren:noop});
@@ -32,7 +33,8 @@ async function session(game=ArenaGame.createDuel(world)) {
     fetch:async()=>({ok:true,json:async()=>world}),matchMedia:()=>({matches:false}),
     performance:{now:()=>now},addEventListener:(name,fn)=>{keys[name]=fn;},
     requestAnimationFrame:fn=>{frame=fn;},cancelAnimationFrame:noop,
-    createArenaMarkers:()=>({draw:noop,radar:noop}),createMapView:()=>({ready:Promise.resolve(),draw:(me,players,fx)=>{elements.lastFrame={me,players,fx};}}),
+    createArenaMarkers:()=>({draw:noop,radar:noop,bearing(){navigation.compass++;}}),
+    createMapView:()=>({ready:Promise.resolve(),draw:(me,players,fx)=>{elements.lastFrame={me,players,fx};}}),
     createDebris:()=>({brass:noop,impact:noop,update:noop})
   });
   const sound={listen:noop,setWorld:noop,step:noop,play:name=>sounds.push(name),
@@ -54,8 +56,21 @@ async function session(game=ArenaGame.createDuel(world)) {
     const target={closest:selector=>selector==='button'?elements[button]:null};
     pointer['pointer'+type]({pointerType:'touch',pointerId:id,clientX:x,clientY:y,target,button:0});
   }
-  return {draw,press,release,receive,sounds,inputs,elements,finger};
+  return {draw,press,release,receive,sounds,inputs,elements,finger,navigation};
 }
+
+test('stationary navigation reuses both canvases, walking redraws the radar and looking redraws both',async()=>{
+  const f=await session();
+  f.draw(80);f.draw(80);
+  assert.deepEqual(f.navigation,{radar:1,compass:1});
+  f.press('KeyW');f.draw(80);
+  assert.deepEqual(f.navigation,{radar:2,compass:1});
+  f.finger('down',1,600,240,null);
+  f.finger('move',1,662,240,null);
+  f.finger('up',1,662,240,null);
+  f.draw(80);
+  assert.deepEqual(f.navigation,{radar:3,compass:2});
+});
 
 test('a tap shorter than a frame fires once at the initial bearing, not the end of the drag',async()=>{
   const f=await session();

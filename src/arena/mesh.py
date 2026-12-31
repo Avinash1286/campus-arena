@@ -154,7 +154,7 @@ def export(model_dir, destination):
     remap[used] = np.arange(len(used))
     xyz = np.rint(points[used] * 1024).astype('i')
     with destination.open('wb') as out, gzip.GzipFile(fileobj=out, filename='', mode='wb',
-                                                      mtime=0, compresslevel=6) as stream:
+                                                      mtime=0, compresslevel=9) as stream:
         stream.write(struct.pack('<4sIII', b'CAR2', len(chunks), len(used), len(indices)))
         stream.write(chunks.tobytes())
         for axis in xyz.T:

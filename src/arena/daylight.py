@@ -92,7 +92,7 @@ def trace(binary, vertices, faces, colors, target):
         values = (values * 2 + padded.take(dim, axis) + padded.take(dim + 2, axis)) * .25
     quantized = np.round(values.clip(0, 1) * 63).astype('uint8') * 4
     packed = struct.pack('<III', *DIMS) + quantized.tobytes()
-    target.write_bytes(gzip.compress(packed, compresslevel=5, mtime=0))
+    target.write_bytes(gzip.compress(packed, compresslevel=9, mtime=0))
     print(f'Daylight baked in {time.perf_counter()-start:.1f}s, {target.stat().st_size//1024} KiB', flush=True)
 
 

@@ -492,7 +492,7 @@ function createMapView(canvas, world, walker, roam=false) {
     const me=eye;
     g.setTransform(1,0,0,1,W/2,H/2);
     if(software) {
-      software.begin(me,W,H,f,S,C,U,V,!!(fx.mobile && fx.low && pixelBudget<=normalFloor));
+      software.begin(me,W,H,f,S,C,U,V,!!(fx.mobile && fx.low && pixelBudget<=normalFloor),g===lens);
       if(atlasReady)for(const [i,p] of players.entries()) {
         if(!p || p.respawn || p.away || (p.npc && atlas!==unarmed) ||
            (p.x-eye.x)**2+(p.z-eye.z)**2>165*165)continue;
@@ -642,5 +642,7 @@ function createMapView(canvas, world, walker, roam=false) {
       else prism(b);
     }
   }
-  return {draw,ready,dispose(){cache.clear();software=glass=lens=scratch=solids=null;}};
+  return {draw,ready,lost:()=>!!screen.isContextLost?.(),
+    reset(){pixelBudget=baseBudget;cost=8;slow=fast=0;},
+    dispose(){cache.clear();software=glass=lens=scratch=solids=null;}};
 }

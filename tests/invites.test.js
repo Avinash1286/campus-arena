@@ -17,11 +17,24 @@ function invite(overrides={}) {
     sessionStorage:{getItem:key=>key==='mode'?'collect':null,setItem:noop,removeItem:noop},
     ArenaRules,ArenaWire:require('../src/arena/wire.js'),ArenaNetwork:{socket:()=>channel},practiceChannel:()=>channel,
     arenaDisplay:()=>({enter:noop,leave:noop}),createArenaSound:()=>({unlock:noop}),createArenaLoadout:noop,
-    createPlay:()=>({init:()=>'Lite',update:noop,dispose:noop,hide:noop}),
+    createPlay:()=>({worldData:async()=>({}),init:()=>'Lite',update:noop,dispose:noop,hide:noop}),
     ...overrides
   });
   return {ui,channel};
 }
+
+test('joining overlaps the map request with the handshake and waits for admission to render',async()=>{
+  const calls=[];
+  const {ui,channel}=invite({createPlay:()=>({
+    worldData:async()=>{calls.push('map');},
+    init:async()=>{calls.push('graphics');return 'Lite';}
+  })});
+  channel.open=()=>calls.push('connect');
+  ui.entry.onsubmit({preventDefault(){}});
+  assert.deepEqual(calls,['map','connect']);
+  await channel.receive({type:'welcome',code:'ABCDEFGH',id:0});
+  assert.deepEqual(calls,['map','connect','graphics']);
+});
 
 test('an invite waits for the room mode and keeps the previous mode on Back',async()=>{
   const {ui,channel}=invite();

@@ -272,3 +272,31 @@ test('Lite refuses an out-of-range triangle batch before passing it to WebAssemb
   bytes.writeFloatLE(9999999,20);
   await assert.rejects(load(bytes),/software mesh/);
 });
+
+test('stationary sights reuse both landscapes while moving overlays keep the correct camera and depth',async()=>{
+  const {view,walker,show,daylight}=await load();
+  const tile=view.pose(0,sprite());
+  function draw(scope,actors) {
+    const [w,h,f]=scope?[12,8,18]:[19,13,8];
+    view.begin({x:759,y:2,z:512},w,h,f,0,1,0,1,false,scope);
+    if(actors) {
+      view.figure(tile,0,0,w,h,4,0);
+      view.panel(-3,-2,2, 3,-2,2, 3,2,2, -3,2,2, 0xff117733);
+      view.shadow(tile,759,.7,509.4,0);
+    }
+    return show().p;
+  }
+  const clean=[draw(false,false),draw(true,false)];
+  const actors=[draw(false,true),draw(true,true)];
+  assert.equal(walker.calls,4);
+  // Growing WASM memory invalidates the canvas views of both cameras.
+  view.pose(71,sprite());
+  for(const scope of [false,true,false,true]){
+    assert.deepEqual(draw(scope,true),actors[+scope]);
+    assert.deepEqual(draw(scope,false),clean[+scope]);
+  }
+  assert.equal(walker.calls,4);
+  daylight.current='night';
+  for(const scope of [false,true])assert.notDeepEqual(draw(scope,false),clean[+scope]);
+  assert.equal(walker.calls,6);
+});

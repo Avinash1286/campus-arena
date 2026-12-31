@@ -88,7 +88,7 @@ const ArenaMotion = (() => {
   function moveBody(walker,world,p,base,dx,dz,motion) {
     const heights=base>2 ? terrain(walker,world).heights : null;
     const pass=heights ? shape=>heights.get(shape)<=base+.015 : null;
-    const point=walker.move([p.x,p.z],dx,dz,pass);
+    const point=walker.move([p.x,p.z],dx,dz,pass,true);
     const [x,z]=point;
     // Measure residual velocity at contact, excluding travel before impact.
     // A tiny probe uses the same solver for flat walls and two-wall corners.
@@ -96,7 +96,7 @@ const ArenaMotion = (() => {
       let mx=x-p.x,mz=z-p.z;
       if (mx*mx+mz*mz>1e-12 && (dx-mx)**2+(dz-mz)**2>1e-12) {
         const scale=1024;
-        const [u,v]=walker.move(point,dx/scale,dz/scale,pass);
+        const [u,v]=walker.move(point,dx/scale,dz/scale,pass,true);
         mx=(u-x)*scale;mz=(v-z)*scale;
         // Numerical separation from an overlap cannot add kinetic energy.
         const limit=dx*dx+dz*dz,actual=mx*mx+mz*mz;
@@ -110,7 +110,7 @@ const ArenaMotion = (() => {
     }
     let support=walker.floor(point);
     if (heights) {
-      const near=walker.near(point);
+      const near=walker.contacts ? walker.contacts(point) : walker.near(point);
       for (const group of [near.boxes,near.discs]) for (const shape of group) {
         const top=heights.get(shape);
         if (top>support && top<=base+.015 && overlaps(shape,x,z,world.radius-.002)) support=top;
@@ -194,14 +194,15 @@ const ArenaMotion = (() => {
   // Intersect a ray with a capped cylinder or an oriented box, including rays
   // that start over the object and enter its top face.
   function intersect(o,dir,shape,top,bottom=-100,radius=0) {
-    const [x,z,w,d,c,s]=shape, [dx,dy,dz]=dir;
-    const u=x-o.x, v=z-o.z;
+    const w=shape[2],d=shape[3],dx=dir[0],dy=dir[1],dz=dir[2];
+    const u=shape[0]-o.x, v=shape[1]-o.z;
     let a=0,b=Infinity;
     if (Math.abs(dy)<1e-8) {
       if (o.y>top+radius || o.y<bottom-radius) return Infinity;
     } else {
       const y0=(bottom-o.y-radius)/dy, y1=(top-o.y+radius)/dy;
       a=Math.max(a,Math.min(y0,y1));b=Math.max(y0,y1);
+      if (b<0) return Infinity;
     }
     if (d===undefined) {
       const h=dx*dx+dz*dz, projection=u*dx+v*dz;
@@ -213,6 +214,7 @@ const ArenaMotion = (() => {
       a=Math.max(a,(projection-root)/h);
       b=Math.min(b,(projection+root)/h);
     } else {
+      const c=shape[4],s=shape[5];
       for (let k=0;k<2;k++) {
         const offset=k ? v*c-u*s : u*c+v*s;
         const velocity=k ? dz*c-dx*s : dx*c+dz*s;
@@ -222,6 +224,7 @@ const ArenaMotion = (() => {
         } else {
           const m=(offset-half)/velocity,n=(offset+half)/velocity;
           a=Math.max(a,Math.min(m,n)); b=Math.min(b,Math.max(m,n));
+          if(a>b)return Infinity;
         }
       }
     }

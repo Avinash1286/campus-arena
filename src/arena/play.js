@@ -54,7 +54,33 @@ function createPlay(send,leave,sound,stats) {
     return btn;
   });
   const canvas=()=>{const el=document.createElement('canvas');scene.replaceChildren(el);return el;};
+  // A quick return from the menu can reuse the exact scene, shader programs
+  // and textures. Keep at most one complete renderer and release it before
+  // creating a different one. No actors, input or match state are restored.
+  let idleView,readyQuality;
+  function releaseIdle() {
+    if(!idleView)return;
+    clearTimeout(idleView.timer);
+    idleView.view.dispose();
+    idleView=null;
+  }
+  function reuse(quality,explore) {
+    if(!idleView)return false;
+    const {view,target,mode,free,timer}=idleView;
+    if(mode!==quality || free!==explore || view.lost?.()) {
+      releaseIdle();
+      return false;
+    }
+    clearTimeout(timer);
+    idleView=null;
+    scene.replaceChildren(target);
+    renderer=view;
+    readyQuality=quality;
+    renderer.reset?.();
+    return true;
+  }
   function lite() {
+    readyQuality=null;
     renderer?.dispose();
     rendererType='lite';$('bounce').hidden=true;
     renderer=createMapView(canvas(),world,walker,roaming);
@@ -63,10 +89,11 @@ function createPlay(send,leave,sound,stats) {
   // A practice round runs its room and renderer in the same page. Share
   // the map object so both use the same cached collision and spawn index.
   let loadingWorld;
-  function worldData() {
+  function worldData(priority='auto') {
     if(world)return Promise.resolve(world);
     if(loadingWorld)return loadingWorld;
-    const request=fetch(ArenaGame.WORLD_FILE,{cache:'no-cache'}).then(async r=>{
+    const file=ArenaGame.WORLD_FILE;
+    const request=fetch(file,{cache:file.startsWith('assets/')?'default':'no-cache',priority}).then(async r=>{
       if(!r.ok)throw Error('Missing game world');
       const map=await r.json();
       if(map.outline && !map.spawnPlan?.areas?.length)throw Error('Refresh to load the new campus.');
@@ -87,8 +114,14 @@ function createPlay(send,leave,sound,stats) {
       geometry=makeRadar();
     }
     if (epoch!==session) return;
+    if(reuse(quality,explore))return quality==='lite'?'Lite':quality==='native'?'Native':'3D';
     renderer?.dispose();renderer=null;
-    if (quality==='lite') return lite();
+    readyQuality=null;
+    if (quality==='lite') {
+      const label=await lite();
+      if(epoch===session && scene.firstElementChild?.dataset?.renderer==='depth')readyQuality=quality;
+      return label;
+    }
     const target=canvas();
     try {
       const gl=target.getContext('webgl2',{alpha:false,antialias:!(handheld && quality==='auto'),powerPreference:'high-performance'});
@@ -98,10 +131,11 @@ function createPlay(send,leave,sound,stats) {
       if (software && quality==='auto') return lite();
       const current=await createRenderer(target,quality,roaming);
       if (epoch!==session) {current.dispose();return;}
-      renderer=current;rendererType='3d';$('bounce').hidden=false;
+      renderer=current;readyQuality=quality;rendererType='3d';$('bounce').hidden=false;
       target.addEventListener('webglcontextlost',e=>{
         e.preventDefault();
-        if (epoch===session && target.isConnected) lite();
+        if (idleView?.view===current)releaseIdle();
+        else if (renderer===current && target.isConnected) lite();
       });
       return quality==='native'?'Native':'3D';
     } catch (e) {
@@ -268,6 +302,7 @@ function createPlay(send,leave,sound,stats) {
   },{passive:false});
   addEventListener('blur',clear);
   document.addEventListener('visibilitychange',()=>{
+    if(document.hidden)releaseIdle();
     clear();
     // Never replay a burst of old actions after a background tab wakes up.
     if (active) {lastFrame=performance.now();acc=0;}
@@ -830,8 +865,42 @@ function createPlay(send,leave,sound,stats) {
     }
     return map;
   }
+  const radarCanvas=$('radar'),compass=$('compass');
+  const radarState={dots:[],supplies:[]};
+  let lastHeading;
+  radarCanvas.addEventListener?.('contextrestored',()=>{radarState.map=null;});
+  compass.addEventListener?.('contextrestored',()=>{lastHeading=undefined;});
   function radar(me,players,now) {
-    const g=$('radar').getContext('2d');
+    // Evaluate visibility at every HUD tick, including shot expiry. Reuse
+    // the existing canvas only when every visible input is identical.
+    const state=radarState,dots=state.dots,marks=latest.marks||[];
+    const goals=latest.match.objectives;
+    const pins=!!(goals?.zones?.length || goals?.flags?.length || goals?.badges?.length || marks.length);
+    // Supply locations come from the fixed map. Each snapshot filters the
+    // same cases for pickups and respawns, so compare their ordered members.
+    let changed=pins || state.pins || state.map!==geometry || state.x!==me.x ||
+      state.z!==me.z || state.yaw!==me.yaw || state.color!==colors[id] ||
+      state.supplies.length!==supplies.length || supplies.some((s,i)=>s!==state.supplies[i]);
+    let count=0;
+    for (let i=0;i<players.length;i++) {
+      const p=players[i];
+      if (!p || i===id || p.respawn || p.away) continue;
+      const x=p.x-me.x,z=p.z-me.z,d=Math.hypot(x,z);
+      const friend=me.team!==-1 && p.team===me.team;
+      const ping=now-(detection[i] ?? -3000)<1400;
+      if (p.npc ? d>120 : (!friend && !ping && d>48)) continue;
+      const color=p.npc || latest.match.teamScores?colors[i]:'#ff8354';
+      const dot=dots[count++]??={};
+      if(dot.x!==x || dot.z!==z || dot.ping!==ping || dot.color!==color) {
+        changed=true;
+        dot.x=x;dot.z=z;dot.ping=ping;dot.color=color;
+        dot.k=Math.min(1,112/Math.max(d,1));
+      }
+    }
+    if(!changed && state.count===count)return;
+    state.map=geometry;state.x=me.x;state.z=me.z;state.yaw=me.yaw;
+    state.pins=pins;state.count=count;state.color=colors[id];state.supplies=supplies;
+    const g=radarCanvas.getContext('2d');
     g.clearRect(0,0,256,256);g.save();g.translate(128,128);
     g.beginPath();g.arc(0,0,123,0,Math.PI*2);g.clip();
     g.fillStyle='#0b191a';g.fillRect(-128,-128,256,256);
@@ -841,21 +910,24 @@ function createPlay(send,leave,sound,stats) {
     g.strokeStyle='#e4f5ff4d';g.lineWidth=1.6;g.beginPath();g.arc(0,0,64,0,Math.PI*2);g.stroke();
     g.lineWidth=4;g.strokeStyle='#e2fefca3';g.beginPath();g.arc(0,0,121,0,Math.PI*2);g.stroke();
     g.save();g.rotate(-me.yaw);
-    markers.radar(g,me,latest.match.objectives,supplies,latest.marks||[]);
-    for (let i=0;i<players.length;i++) {
-      const p=players[i];
-      if (!p || i===id || p.respawn || p.away) continue;
-      const x=p.x-me.x,z=p.z-me.z,d=Math.hypot(x,z);
-      const friend=me.team!==-1 && p.team===me.team;
-      const ping=now-(detection[i] ?? -3000)<1400;
-      if (p.npc ? d>120 : (!friend && !ping && d>48)) continue;
-      const k=Math.min(1,112/Math.max(d,1));
+    markers.radar(g,me,goals,supplies,marks);
+    for (let i=0;i<count;i++) {
+      const {x,z,k,ping,color}=dots[i];
       g.beginPath();g.arc(x*k,z*k,ping?8:5,0,Math.PI*2);
-      g.fillStyle=p.npc || latest.match.teamScores?colors[i]:'#ff8354';g.fill();g.lineWidth=2;g.strokeStyle='#151719';g.stroke();
+      g.fillStyle=color;g.fill();g.lineWidth=2;g.strokeStyle='#151719';g.stroke();
     }
     g.restore();
     g.beginPath();g.moveTo(0,-14);g.lineTo(10,11);g.lineTo(0,7);g.lineTo(-10,11);g.closePath();
     g.fillStyle=colors[id];g.fill();g.restore();
+  }
+  function navigation(me,players,now) {
+    radar(me,players,now);
+    const marks=latest.marks||[];
+    if(me.yaw!==lastHeading || marks.length) {
+      markers.bearing?.(compass,me.yaw,marks,me);
+      lastHeading=marks.length?undefined:me.yaw;
+    }
+    nextHUD=now+70;
   }
   function surface(p) {
     const path=world.lawns;
@@ -906,15 +978,13 @@ function createPlay(send,leave,sound,stats) {
       }
     }
   }
+  let selectedGun,hitVisible=true,hurtVisible=true,crossScale,crossAlpha,lensAlpha,glass;
+  const number=$('damage'),wedge=$('wedge'),cross=$('cross'),etch=$('scopeMask');
   function hud(now,me,players,optic) {
     if (roaming) {
       put('hint',menu || now>=showHint || document.pointerLockElement ? '' :
         touch?'Left pad to move · Drag to look':'WASD to move · Click to look · V to switch view');
-      if (now>=nextHUD) {
-        radar(me,players,now);
-        markers.bearing?.($('compass'),me.yaw,[],me);
-        nextHUD=now+70;
-      }
+      if (now>=nextHUD)navigation(me,players,now);
       return;
     }
     const counting=latest.phase==='countdown',gun=WEAPONS[me.weapon];
@@ -951,34 +1021,49 @@ function createPlay(send,leave,sound,stats) {
       frames=0;lastMeasure=now;
     }
     if (now>=nextHUD) {
-      radar(me,players,now);
-      markers.bearing?.($('compass'),me.yaw,latest.marks||[],me);
+      navigation(me,players,now);
       const link=stats();
       put('net',link?.rtt?Math.round(link.rtt)+' ms':link?.label||'');
-      for (const [i,btn] of glyphs.entries()) btn.setAttribute('aria-pressed',String(me.weapon===i));
-      nextHUD=now+70;
+      if(selectedGun!==me.weapon) {
+        for (const [i,btn] of glyphs.entries()) btn.setAttribute('aria-pressed',String(me.weapon===i));
+        selectedGun=me.weapon;
+      }
     }
     const age=Math.max(0,now-hit);
-    $('hit').style.opacity=clamp(1-age/185,0,1);
-    const number=$('damage');
-    const alpha=auth.respawn || counting || menu ? 0 : clamp((510-age)/215,0,1);
-    number.style.opacity=alpha;
-    if(alpha && !reduceMotion.matches) {
-      const punch=Math.exp(-age/64);
-      number.style.transform='translateY('+(-age*.026)+'px) scale('+(1+.19*punch)+')';
+    // Write the final zero once. Hidden damage effects need no per-frame
+    // opacity changes or rotations while the player moves the camera.
+    if(hitVisible || age<510) {
+      hitVisible=age<510;
+      $('hit').style.opacity=clamp(1-age/185,0,1);
+      const alpha=auth.respawn || counting || menu ? 0 : clamp((510-age)/215,0,1);
+      number.style.opacity=alpha;
+      if(alpha && !reduceMotion.matches) {
+        const punch=Math.exp(-age/64);
+        number.style.transform='translateY('+(-age*.026)+'px) scale('+(1+.19*punch)+')';
+      }
     }
-    $('wash').style.opacity=clamp(1-(now-hurt)/340,0,1)*.86;
-    $('wedge').style.opacity=clamp(1-(now-hurt)/1100,0,1);
-    $('wedge').style.transform='rotate('+(hurtYaw-yaw)+'rad)';
-    $('cross').style.transform='scale('+(1+kick*.32-me.ads*.14)+')';
+    if(hurtVisible || now-hurt<1100) {
+      hurtVisible=now-hurt<1100;
+      $('wash').style.opacity=clamp(1-(now-hurt)/340,0,1)*.86;
+      wedge.style.opacity=clamp(1-(now-hurt)/1100,0,1);
+      if(hurtVisible)wedge.style.transform='rotate('+(hurtYaw-yaw)+'rad)';
+    }
+    const scale=1+kick*.32-me.ads*.14;
+    if(crossScale!==scale) {
+      crossScale=scale;
+      cross.style.transform='scale('+scale+')';
+    }
     const lens=me.weapon===3 && optic ? clamp((optic.amount-.71)/.29,0,1) : 0;
     game.classList.toggle('scoping',lens>0 && !counting);
-    const etch=$('scopeMask');
-    etch.style.opacity=lens;
+    if(lensAlpha!==lens)etch.style.opacity=lensAlpha=lens;
     if(lens)etch.firstElementChild.style.width=etch.firstElementChild.style.height=
       Math.max(0,optic.radius-Math.hypot(optic.x,optic.y))*200+'vmin';
-    $('cross').classList.toggle('glass',!!optic && optic.amount>.49);
-    $('cross').style.opacity=auth.respawn?0:1;
+    const through=!!optic && optic.amount>.49,alpha=auth.respawn?0:1;
+    if(glass!==through) {
+      glass=through;
+      cross.classList.toggle('glass',through);
+    }
+    if(crossAlpha!==alpha)cross.style.opacity=crossAlpha=alpha;
   }
   function draw(now) {
     if (!active) return;
@@ -1071,7 +1156,13 @@ function createPlay(send,leave,sound,stats) {
   }
   function dispose() {
     session++;loadingWorld=null;hide();
-    renderer?.dispose();renderer=null;scene.replaceChildren();
+    if(renderer && readyQuality && !document.hidden && !renderer.lost?.() &&
+       (globalThis.navigator?.deviceMemory ?? 4)>2) {
+      releaseIdle();
+      idleView={view:renderer,target:scene.firstElementChild,mode:readyQuality,free:roaming,
+        timer:setTimeout(releaseIdle,10000)};
+    } else renderer?.dispose();
+    readyQuality=renderer=null;scene.replaceChildren();
     if (roaming) {
       roaming=false;third=remembered('arena-view','1')==='3';
       showMode();

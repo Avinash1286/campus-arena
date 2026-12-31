@@ -255,13 +255,20 @@ export function prepare(data:usize,pixels:usize,n:i32):void {
     for(let j=0;j<24;j++)store<u8>(p+j,load<u8>(data+j*n+i));
   }
 }
-export function render(frame:usize,buffer:usize,width:i32,height:i32,terrain:usize,sky:usize,
-                       fx:f32,ex:f32,ey:f32,ez:f32,floor:f32,
-                       s:f32,c:f32,u:f32,v:f32,chunks:usize,n:i32,triangles:usize):void {
+// The main camera and the magnified sight share a framebuffer. Restoring
+// cached scenery also restores the projection for moving figures and panels.
+export function camera(frame:usize,buffer:usize,width:i32,height:i32,
+                       fx:f32,ex:f32,ey:f32,ez:f32,s:f32,c:f32,u:f32,v:f32):void {
   w=width;h=height;cx=.5*<f32>w;cy=.5*<f32>h;
   f=fx;xPos=ex;yPos=ey;zPos=ez;
   S=s;C=c;U=u;V=v;
-  color=frame;depth=buffer;atlas=terrain;
+  color=frame;depth=buffer;
+}
+export function render(frame:usize,buffer:usize,width:i32,height:i32,terrain:usize,sky:usize,
+                       fx:f32,ex:f32,ey:f32,ez:f32,floor:f32,
+                       s:f32,c:f32,u:f32,v:f32,chunks:usize,n:i32,triangles:usize):void {
+  camera(frame,buffer,width,height,fx,ex,ey,ez,s,c,u,v);
+  atlas=terrain;
   memory.fill(depth,0,w*h*4);
   scenery(chunks,n,triangles);
   background(floor,sky);

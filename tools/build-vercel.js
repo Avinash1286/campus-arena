@@ -4,6 +4,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {createHash} = require('node:crypto');
+const {gunzipSync, gzipSync} = require('node:zlib');
 const {transformSync} = require('esbuild');
 const root = path.resolve(__dirname, '..');
 
@@ -27,9 +28,9 @@ const config = {
       {key: 'Referrer-Policy', value: 'no-referrer'},
       {key: 'X-Frame-Options', value: 'DENY'}
     ]},
-    {source: '/passport/data/(.*)', headers: [
+    ...['/play-(.*)', '/assets/(.*)', '/passport/data/(.*)'].map(source=>({source, headers: [
       {key: 'Cache-Control', value: 'public, max-age=31536000, immutable'}
-    ]}
+    ]}))
   ]
 };
 
@@ -46,6 +47,46 @@ function packageFiles(endpoint, project = root) {
   const arena = name => read('dist/arena/' + name);
   if (!arena('network.js').equals(read('src/arena/network.js'))) {
     throw Error('Stale arena client. Run npm run build:arena first.');
+  }
+  // Keep the original URLs for tabs that are already open, including v2/v3
+  // model workers. Only content-addressed URLs may skip revalidation.
+  const assets = new Map();
+  for (const name of [
+    'favicon.svg', 'models.js', 'world.json', 'campus.bin', 'canopy.bin', 'daylight.bin',
+    'lite.bin', 'raster.wasm', 'cues.json', 'soundbank.mp3', 'ground.webp', 'ridge.webp',
+    'roam.webp', 'locals.webp', 'players.webp', 'gear.webp', 'loadout.webp', 'battle.webp',
+    ...['plaster','concrete','brick','tarmac','grass','slate','stone'].map(k => 'materials/' + k + '.jpg')
+  ]) {
+    let bytes = arena(name);
+    files.set(name, bytes);
+    // Store differences between adjacent Lite coordinates or matching RGBA
+    // channels of consecutive light probes. Keep the original files intact
+    // for older tabs. The asset's name tells unpackArenaAsset the stride.
+    const stride = name==='lite.bin' ? 1 : name==='daylight.bin' ? 4 : 0;
+    let basename = path.posix.basename(name);
+    if (stride) {
+      const data = gunzipSync(bytes);
+      for (let i=data.length-1; i>=stride; i--) data[i] -= data[i-stride];
+      const packed = gzipSync(data, {level:9});
+      if (packed.length < bytes.length) {
+        bytes = packed;
+        basename = 'd' + stride + '-' + basename;
+      }
+    }
+    const hash = createHash('sha256').update(bytes).digest('hex').slice(0,12);
+    const url = 'assets/' + hash + '-' + basename;
+    files.set(url, bytes);
+    assets.set(name, url);
+  }
+  // Rewrite complete literal filenames in HTML, JS and CSS url() only.
+  // Preserve protocol selectors such as the worker's ?v=3.
+  const linked = new Set();
+  function version(source) {
+    return source.replace(/(["'(])([\w./-]+)(?=(?:\?v=\d+)?["')])/g, (value, prefix, name) => {
+      if (!assets.has(name)) return value;
+      linked.add(name);
+      return prefix + assets.get(name);
+    });
   }
   let html = arena('index.html').toString();
   for (const [from, to] of [
@@ -66,18 +107,16 @@ function packageFiles(endpoint, project = root) {
       throw Error('Missing launcher resources for ' + loader);
     }
     const input = names.map(name => arena(name).toString()).join(loader === 'js' ? '\n;\n' : '\n');
-    const {code} = transformSync(input, {loader, minify: true, target: 'es2022', legalComments: 'inline'});
+    const {code} = transformSync(version(input), {loader, minify: true, target: 'es2022', legalComments: 'inline'});
     const file = 'play-' + createHash('sha256').update(code).digest('hex').slice(0,12) + '.' + loader;
     files.set(file, code);
     html = html.replace(pattern, (tag, name) => name === names[0] ? tag.replace(name, file) : '');
   }
-  files.set('index.html', html.replace(/^[ \t]+\n/gm, ''));
-  for (const name of [
-    'arena.webmanifest', 'favicon.svg', 'THIRD_PARTY_NOTICES.txt', 'models.js', 'world.json',
-    'campus.bin', 'canopy.bin', 'daylight.bin', 'lite.bin', 'raster.wasm', 'cues.json', 'soundbank.mp3',
-    'overview.webp', 'ground.webp', 'ridge.webp', 'roam.webp', 'locals.webp', 'players.webp', 'gear.webp', 'loadout.webp', 'battle.webp',
-    ...['plaster','concrete','brick','tarmac','grass','slate','stone'].map(k => 'materials/' + k + '.jpg')
-  ]) files.set(name, arena(name));
+  files.set('index.html', version(html).replace(/^[ \t]+\n/gm, ''));
+  for (const name of assets.keys()) {
+    if (!linked.has(name)) throw Error('Missing arena asset reference: ' + name);
+  }
+  for (const name of ['arena.webmanifest','THIRD_PARTY_NOTICES.txt','overview.webp']) files.set(name, arena(name));
 
   const passport = 'dist/campus-passport/';
   for (const name of ['index.html','preview.jpg','favicon.svg','THIRD_PARTY_NOTICES.txt']) {
@@ -110,7 +149,7 @@ function writeFiles(files, out) {
     const name = rel.split(path.sep).join('/');
     const stat = fs.lstatSync(file);
     if (stat.isDirectory() || (stat.isFile() && files.has(name))) continue;
-    if (stat.isFile() && (name==='greetings.json' || /^(?:play-[a-f0-9]{12}\.(?:js|css)|passport\/data\/[\w-]+\.[a-f0-9]{10}\.(?:js|css|gz|jpg))$/.test(name))) {
+    if (stat.isFile() && (name==='greetings.json' || /^(?:play-[a-f0-9]{12}\.(?:js|css)|assets\/[a-f0-9]{12}-[\w-]+\.(?:js|json|wasm|bin|mp3|webp|jpg|svg)|passport\/data\/[\w-]+\.[a-f0-9]{10}\.(?:js|css|gz|jpg))$/.test(name))) {
       fs.unlinkSync(file);
     } else throw Error('Unexpected deployment file: ' + name + '. Use a clean dist/vercel directory.');
   }

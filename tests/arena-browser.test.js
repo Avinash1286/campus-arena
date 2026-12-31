@@ -252,6 +252,44 @@ test('Free roam is local and unarmed, with a camera preference independent of ma
   assert.deepEqual(app.errors,[]);
 });
 
+test('a quick return reuses the same Lite view and releases it when switching modes',async t=>{
+  const app=await service(t),p=await app.open();
+  await p.addInitScript(()=>Object.defineProperty(navigator,'deviceMemory',{value:4}));
+  await p.goto(app.origin);
+  await p.selectOption('#quality','lite');
+  await p.click('#roam');
+  await p.waitForSelector('#game[data-phase=play] #scene canvas[data-renderer=depth]');
+  const scene=await p.locator('#scene canvas').elementHandle();
+  await leave(p);
+  assert.equal(await p.locator('#scene canvas').count(),0);
+  await p.click('#roam');
+  await p.waitForSelector('#game[data-phase=play]');
+  assert.ok(await scene.evaluate(c=>c===document.querySelector('#scene canvas')));
+  await leave(p);
+  await p.click('#practice');
+  await ready(p);
+  assert.ok(await scene.evaluate(c=>!c.isConnected && c!==document.querySelector('#scene canvas')));
+  await p.click('#leave');
+  assert.deepEqual(app.errors,[]);
+});
+
+test('low-memory phones release the Lite view even on a quick return',async t=>{
+  const app=await service(t),p=await app.open(854,390,true);
+  await p.addInitScript(()=>Object.defineProperty(navigator,'deviceMemory',{value:2}));
+  await p.goto(app.origin);
+  await p.selectOption('#quality','lite');
+  const start=async()=>{
+    await p.click('#roam');
+    return p.waitForSelector('#game[data-phase=play] #scene canvas[data-renderer=depth]');
+  };
+  const previous=await start();
+  await leave(p);
+  await start();
+  assert.ok(await previous.evaluate(c=>!c.isConnected && c!==document.querySelector('#scene canvas')));
+  await leave(p);
+  assert.deepEqual(app.errors,[]);
+});
+
 test('Free roam can be cancelled and retried without losing a pending invitation',async t=>{
   const app=await service(t),p=await app.open(1024,640);
   await p.goto(app.origin+'/#join=ABCDEFGH');

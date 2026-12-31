@@ -29,21 +29,90 @@ function createArenaMobileScale() {
   };
 }
 
+// A plane's signed coefficients measure centre distance. Their absolute
+// values project a box's half extents. Reuse both for scenery and foliage.
+function createArenaFrustum() {
+  const planes=new Float64Array(24);
+  function set(basis,fx,fy) {
+    for(let i=0;i<4;i++) {
+      const scale=(i<2?fx:fy)*(i%2?-1:1),axis=i<2?0:3;
+      for(let k=0;k<3;k++) {
+        const value=basis[k+6]+scale*basis[k+axis];
+        planes[6*i+k]=value;
+        planes[6*i+k+3]=Math.abs(value);
+      }
+    }
+  }
+  function intersects(x,y,z,w,h,d) {
+    for(let j=0;j<24;j+=6) {
+      if(x*planes[j]+y*planes[j+1]+z*planes[j+2]+
+         w*planes[j+3]+h*planes[j+4]+d*planes[j+5]<0)return false;
+    }
+    return true;
+  }
+  return {set,intersects};
+}
+
+// Keep adjacent twigs in their original depth order. Most batches are far
+// outside the shader's reach or behind the viewer, even in a dense grove.
+function createArenaCanopy(bytes,reach) {
+  const source=new Uint8Array(bytes,8),xyz=new Int16Array(bytes,8);
+  const batch=16,step=batch*16,groups=Math.ceil(source.length/step);
+  const boxes=new Float32Array(groups*6),visible=new Uint8Array(groups);
+  const packed=new Uint8Array(source.length);
+  for(let i=0;i<groups;i++) {
+    const start=i*batch*8,end=Math.min(start+batch*8,xyz.length);
+    for(let k=0;k<3;k++) {
+      let lo=Infinity,hi=-Infinity;
+      for(let j=start+k;j<end;j+=8) {
+        lo=Math.min(lo,xyz[j]);hi=Math.max(hi,xyz[j]);
+      }
+      const unit=k===1?128:32,offset=k===0?759:k===1?0:512;
+      boxes[i*6+k]=offset+(lo+hi)/(2*unit);
+      boxes[i*6+k+3]=(hi-lo)/(2*unit);
+    }
+  }
+  // Two signed byte axes scaled by 1/28 plus wind displacement < 10
+  // per axis. The shader still applies exact distance fade and animation.
+  const range=(reach+.01)**2;
+  let count=0;
+  return function update(eye,frustum,upload) {
+    let changed=false;
+    for(let i=0,j=0;i<groups;i++,j+=6) {
+      const x=boxes[j]-eye[0],y=boxes[j+1]-eye[1],z=boxes[j+2]-eye[2];
+      const w=boxes[j+3],h=boxes[j+4],d=boxes[j+5];
+      const open=Math.max(0,Math.abs(x)-w)**2+Math.max(0,Math.abs(z)-d)**2<=range &&
+        frustum.intersects(x,y,z,w+10,h+10,d+10);
+      if(visible[i]!==+open) {visible[i]=+open;changed=true;}
+    }
+    if(changed) {
+      let size=0;
+      for(let i=0;i<groups;) {
+        if(!visible[i]) {i++;continue;}
+        const start=i*step;
+        while(i<groups && visible[i])i++;
+        const end=Math.min(i*step,source.length);
+        packed.set(source.subarray(start,end),size);
+        size+=end-start;
+      }
+      if(size)upload(packed,size);
+      count=size/16;
+    }
+    return count;
+  };
+}
+
 // Campus geometry is shared by the static sun pass and the view from the player.
 // arena/mesh.py keeps positions to 1/1024 of a plan unit so decals stay separated.
 async function createRenderer(canvas,quality='auto',roaming=false) {
-  async function unpack(name) {
-    const r=await fetch(name);
-    if (!r.ok) throw Error('Missing '+name);
-    return new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
-  }
-  const tileNames=['plaster','brick','tarmac','concrete','grass','slate','stone'];
+  const tileNames=['materials/plaster.jpg','materials/brick.jpg','materials/tarmac.jpg',
+    'materials/concrete.jpg','materials/grass.jpg','materials/slate.jpg','materials/stone.jpg'];
   const handheld=matchMedia('(pointer:coarse)').matches;
-  const mobileScale=handheld && quality==='auto' ? createArenaMobileScale() : null;
+  let mobileScale=handheld && quality==='auto' ? createArenaMobileScale() : null;
   const tileSize=handheld && quality!=='native' ? 512 : 1024;
   const [bytes,lightBytes,leafBytes,meshes,...tiles]=await Promise.all([
-    unpack('campus.bin'),unpack('daylight.bin'),unpack('canopy.bin'),prepareArenaMeshes(roaming),
-    ...tileNames.map(async k=>createImageBitmap(await (await fetch('materials/'+k+'.jpg')).blob(),
+    unpackArenaAsset('campus.bin'),unpackArenaAsset('daylight.bin'),unpackArenaAsset('canopy.bin'),prepareArenaMeshes(roaming),
+    ...tileNames.map(async name=>createImageBitmap(await (await fetch(name)).blob(),
       {resizeWidth:tileSize,resizeHeight:tileSize,resizeQuality:'high'}))
   ]);
   const [tag, chunks, points, indices] = new Uint32Array(bytes, 0, 4);
@@ -682,20 +751,16 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
   // Bounding-box tests against the four view planes. Combine adjacent ranges.
   const multi = gl.getExtension('WEBGL_multi_draw');
   const counts = new Int32Array(chunks), offsets = new Int32Array(chunks);
+  const frustum=createArenaFrustum();
   function drawCampus(eye, basis, fx, fy) {
-    const planes = [fx,-fx,fy,-fy].map((scale,i) => {
-      const j = i < 2 ? 0 : 3;
-      return [0,1,2].map(k => basis[6+k]+scale*basis[j+k]);
-    });
+    frustum.set(basis,fx,fy);
     let n = 0;
-    next: for (let i=0; i<boxes.length; i+=9) {
+    for (let i=0; i<boxes.length; i+=9) {
       const x=boxes[i+2]-eye[0], y=boxes[i+3]-eye[1], z=boxes[i+4]-eye[2];
       const w=boxes[i+5], h=boxes[i+6], d=boxes[i+7];
       const range=boxes[i+8];
       if (Math.max(0,Math.abs(x)-w)**2 + Math.max(0,Math.abs(z)-d)**2 > range*range) continue;
-      for (const [a,b,c] of planes) {
-        if (x*a+y*b+z*c + w*Math.abs(a)+h*Math.abs(b)+d*Math.abs(c)<0) continue next;
-      }
+      if(!frustum.intersects(x,y,z,w,h,d))continue;
       const start=boxes[i]*4;
       if (n && offsets[n-1]+counts[n-1]*4 === start) counts[n-1]+=boxes[i+1];
       else {offsets[n]=start; counts[n++]=boxes[i+1];}
@@ -743,8 +808,13 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
     const vao=resource('VertexArray');
     gl.bindVertexArray(vao);
-    gl.bindBuffer(gl.ARRAY_BUFFER,resource('Buffer'));
-    gl.bufferData(gl.ARRAY_BUFFER,new Uint8Array(leafBytes,8),gl.STATIC_DRAW);
+    const reach=handheld?135:264,update=createArenaCanopy(leafBytes,reach);
+    const branches=resource('Buffer');
+    gl.bindBuffer(gl.ARRAY_BUFFER,branches);
+    function upload(packed,size) {
+      gl.bindBuffer(gl.ARRAY_BUFFER,branches);
+      gl.bufferData(gl.ARRAY_BUFFER,packed,gl.DYNAMIC_DRAW,0,size);
+    }
     for (const [i,n,type,offset] of [[0,3,gl.SHORT,0],[1,3,gl.BYTE,6],[2,3,gl.BYTE,9],[3,4,gl.UNSIGNED_BYTE,12]]) {
       gl.vertexAttribPointer(i,n,type,i===3,16,offset);
       gl.vertexAttribDivisor(i,1);
@@ -794,8 +864,9 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
       }`);
     setLighting(twigs);
     gl.uniform1i(twigs.at('mask'),6);
-    gl.uniform1f(twigs.at('reach'),handheld?135:264);
+    gl.uniform1f(twigs.at('reach'),reach);
     return (eye,basis,fx,fy,flash,time)=>{
+      const count=update(eye,frustum,upload);
       gl.bindVertexArray(vao);
       gl.useProgram(twigs.p);
       gl.uniform3fv(twigs.at('eye'),eye);
@@ -803,7 +874,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
       gl.uniform2f(twigs.at('focal'),fx,fy);
       gl.uniform4fv(twigs.at('flashPoint'),flash);
       gl.uniform1f(twigs.at('wind'),time*.001);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,instances);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,count);
     };
   }
   const drawLeaves=foliage();
@@ -955,6 +1026,8 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     gl.useProgram(sky.p);
     gl.uniform1f(sky.at('skySeconds'),reducedMotion.matches?0:fx.elapsed*.001);
     gl.useProgram(scene.p);
+    gl.uniform3fv(scene.at('eye'),eye);
+    gl.uniform4fv(scene.at('flashPoint'),flash);
     let n=0;
     for (const p of players) if (p && (!p.npc || fx.roam) && !p.away && !p.respawn && n<8) {
       floorShadows.set([p.x,p.y-10+3.25*p.crouch,p.z,10.5-3.25*p.crouch],n++*4);
@@ -965,10 +1038,8 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     function pass(fx,fX,fy,objective) {
       for(const shader of [sky,scene]) {
         gl.useProgram(shader.p);
-        gl.uniform3fv(shader.at('eye'),eye);
         gl.uniformMatrix3fv(shader.at('basis'),false,basis);
         gl.uniform2f(shader.at('focal'),fX,fy);
-        gl.uniform4fv(shader.at('flashPoint'),flash);
       }
       drawCampus(eye,basis,fX,fy);
       drawLeaves(eye,basis,fX,fy,flash,fx.elapsed);
@@ -993,5 +1064,9 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
       showGlass(o,span,size/lensSize,w,h,pulse);
     }
   }
-  return {draw,dispose};
+  function reset() {
+    last=slow=fast=0;scale=1;
+    if(mobileScale)mobileScale=createArenaMobileScale();
+  }
+  return {draw,dispose,reset,lost:()=>gl.isContextLost()};
 }
