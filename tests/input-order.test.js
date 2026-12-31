@@ -2,15 +2,24 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {Room}=require('../server/rooms.js');
-const {WEAPONS,freshArms}=require('../server/duel.js');
+const {WEAPONS,freshArms,layout}=require('../server/duel.js');
 const world=require('../dist/arena/world.json');
 
-function play() {
+function play({crossCourt=false}={}) {
   const room=new Room('ABCDEFGH',world,0);
   for (const id of [0,1]) {
     room.enter(()=>{},'Player '+id,null,0);
     room.command(id,{type:'loaded'},0);
     room.command(id,{type:'ready',value:true},0);
+  }
+  if (crossCourt) {
+    // Campus openings face cover. Put both players on a clear, level lane
+    // before the first history sample so only the stored pulse aim can hit.
+    const {cx,cz,walker}=layout(world);
+    for (const [id,p] of room.match.peek().entries()) {
+      const x=cx+(id?30:-30);
+      Object.assign(p,{x,z:cz,y:walker.floor([x,cz])+world.eye,yaw:0,pitch:0});
+    }
   }
   room.advance(3000);
   room.match.peek()[0].ammo=23;
@@ -24,8 +33,7 @@ function play() {
     tick(){room.advance(now+=1000/60);}
   };
 }
-// All fixtures in this file share a deterministic room code and opening lane.
-const shot=[1,1,play().player.yaw,0,1,0], reload=[2,4,1.2,.3,2,0], jump=[1,2,0,0,1,0];
+const shot=[1,1,Math.PI/2,0,1,0], reload=[2,4,1.2,.3,2,0], jump=[1,2,0,0,1,0];
 
 for (const order of ['normal','same tick','reordered']) {
   function deliver(game,first,second) {
@@ -39,7 +47,7 @@ for (const order of ['normal','same tick','reordered']) {
     assert.equal(game.seat.ack,2);
   }
   test(order+' delivery fires with the original aim before reloading',()=>{
-    const game=play();
+    const game=play({crossCourt:true});
     deliver(game,{seq:1,fire:true,pulses:[shot]},
       {seq:2,yaw:1.2,pitch:.3,reload:true,pulses:[shot,reload]});
     game.tick();

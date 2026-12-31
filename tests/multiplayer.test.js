@@ -6,6 +6,7 @@ const {WebSocket} = require('ws');
 const {createServer} = require('../tools/serve-arena.js');
 const {attachMultiplayer} = require('../server/multiplayer.js');
 const {Room, TICK_RATE, wire} = require('../server/rooms.js');
+const {chase, shot} = require('./pursuit');
 const world = require('../dist/arena/world.json');
 
 const clients = new Set();
@@ -64,6 +65,15 @@ async function rejected(options, pattern) {
 const ready = {type: 'ready', value: true}, loaded = {type: 'loaded'};
 const pulse = {type: 'input', forward: 0, right: 0, yaw: 0, pitch: 0, fire: true};
 
+// Follow the same walkable routes a practice bot uses, steering only with
+// inputs from the latest snapshot. Stop to aim when the target is visible.
+function pursue({round, match}, seq) {
+  const [me, rival] = match.players;
+  const aim = shot(me, rival);
+  const action = aim || chase(me, rival);
+  return {type: 'input', round, seq, ...action, fire: !!aim && Math.hypot(me.vx, me.vz) < 1};
+}
+
 test('rejects foreign origins, obsolete clients and missing rooms', async t => {
   await listen(t);
   const foreign = new WebSocket(endpoint, {origin: 'https://example.invalid'});
@@ -74,6 +84,8 @@ test('rejects foreign origins, obsolete clients and missing rooms', async t => {
 });
 
 test('friends join by invite, score, reconnect after a pause and leave', async t => {
+  // Use a repeatable campus rotation so a real-time approach fits the socket deadline.
+  t.mock.method(crypto, 'getRandomValues', bytes => bytes.fill(30));
   await listen(t);
   const host = await enter({create: true, capacity: 2, name: 'Mint'});
   const {code, inviteOrigin} = host.first;
@@ -104,15 +116,19 @@ test('friends join by invite, score, reconnect after a pause and leave', async t
   assert.equal(start.match.tick, 0);
   const active = await host.state('play');
   assert.equal(active.round, start.round);
-  let seq = 0;
-  const fire = setInterval(() => host.send({...pulse, yaw: active.match.players[0].yaw, round: active.round, seq: ++seq}), 50);
-  try {
-    const scored = s => s.match.players[0].score === 1;
-    const a = await host.state('play', scored), b = await friend.state('play', scored);
-    assert.ok(a.ack > 0);
-    assert.equal(a.match.players[0].hits, 4);
-    assert.equal(b.match.players[1].hp, 0);
-  } finally { clearInterval(fire); }
+  const [initial, rival] = active.match.players;
+  assert.equal(shot(initial, rival), null, 'the duel must start behind cover');
+  let seq = 0, a = active;
+  while (!a.match.players[0].score) {
+    host.send(pursue(a, ++seq));
+    a = await host.state('play');
+  }
+  const b = await friend.state('play', s => s.match.players[0].score === 1);
+  const shooter = a.match.players[0];
+  assert.ok(Math.hypot(shooter.x - initial.x, shooter.z - initial.z) > 5);
+  assert.ok(a.ack > 0);
+  assert.equal(shooter.hits, 4);
+  assert.equal(b.match.players[1].hp, 0);
 
   friend.socket.terminate();
   const paused = await host.state('paused');
@@ -153,13 +169,20 @@ test('a rematch needs both players and starts with fresh scores and input sequen
     room.command(id, ready, 0);
   }
   const first = state.round;
+  const spawn = state.match.players[1];
   for (let i = 0; i < 180 * TICK_RATE; i++) {
     const now = 3000 + i * 1000 / TICK_RATE;
-    if (i > 0 && i <= 20) room.command(0, {...pulse, yaw: state.match.players[0].yaw, round: first, seq: i}, now);
+    if (i > 0 && i % 3 === 1 && !state.match.players[0].score) room.command(0, pursue(state, i), now);
     room.advance(now);
   }
   assert.equal(state.phase, 'end');
   assert.equal(state.match.winner, 0);
+  // Neither player moved after the elimination. The second player should
+  // have returned away from the old lane and out of the winner's sight.
+  const [winner, returned] = state.match.players;
+  assert.equal(returned.hp, 100);
+  assert.ok(Math.hypot(returned.x - spawn.x, returned.z - spawn.z) > 30);
+  assert.equal(shot(winner, returned), null);
   room.command(0, ready, 183000);
   assert.equal(state.phase, 'end');
   room.command(1, ready, 183000);
@@ -193,7 +216,10 @@ test('eight live sockets, mixed packet formats, mid-round return and seat limit'
     assert.deepEqual(v.match.players.map(p=>p.team),[0,1,0,1,0,1,0,1]);
   }
   const round=views[0].round;
-  for(const p of party)p.send({...pulse,fire:false,forward:1,round,seq:1,weapon:0,pulses:[]});
+  for(const p of party) {
+    const yaw=views[0].match.players[p.first.id].yaw;
+    p.send({...pulse,fire:false,forward:1,yaw,round,seq:1,weapon:0,pulses:[]});
+  }
   await Promise.all(party.map(p=>p.state('play',v=>v.ack===1 && v.match.players.every(
     q=>Math.hypot(q.vx,q.vz)>0
   ))));

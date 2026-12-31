@@ -5,7 +5,8 @@
 // each return using live players, hazards, objectives and recent activity.
 const fs=require('node:fs');
 const {makeWalker}=require('../src/walk/core.js');
-const {trace}=require('../src/arena/movement.js');
+const {trace,camera}=require('../src/arena/movement.js');
+const {exitYaw}=require('../src/arena/spawns.js');
 const {build,distances}=require('../src/arena/navigation.js');
 const {TRACK}=require('../src/arena/rules.js');
 
@@ -79,16 +80,106 @@ function bake(world) {
     const eye={...a,y:a.y+world.eye};
     return trace(walker,world,eye,[x/dist,0,z/dist],dist,1.8)>=dist;
   }
-  // The first two starts are a clear and level duel lane at any heading.
-  // Other squad members are staggered to either side. Both squads leave
-  // equal travel time to the first scoring area.
+  // Use a separate route field while finding each seat's initial view.
+  const viewMap={walker,spawns:{nav,query:{}}};
+  function view(p,focus) {
+    const eye={x:p.x,y:p.y+world.eye,z:p.z,pitch:0};
+    eye.yaw=exitYaw(viewMap,eye,focus);
+    return camera(walker,world,eye,true);
+  }
+  function blocked(from,p,height=0,side=0) {
+    let x=p.x-from.x,z=p.z-from.z;
+    if(side) {
+      const r=side/Math.hypot(x,z);
+      [x,z]=[x-z*r,z+x*r];
+    }
+    const y=p.y+world.eye+height-from.y,d=Math.hypot(x,y,z);
+    return trace(walker,world,from,[x/d,y/d,z/d],d)<d-1;
+  }
+  // A coarser lattice keeps this offline search bounded. All validated
+  // cells remain available for live respawn decisions.
+  const anchors=cells.filter(p=>p.spawn && p.clear>=8 && (p.i%w)%2===0 && Math.floor(p.i/w)%2===0);
+  anchors.forEach((p,n)=>p.id=n);
+  // Reject partial concealment, including shoulders and head. Reuse the
+  // sightline between sites as we try different orientations and modes.
+  const pairs=new Int8Array(anchors.length**2);
+  function sheltered(a,b) {
+    const key=Math.min(a.id,b.id)*anchors.length+Math.max(a.id,b.id);
+    if(!pairs[key]) {
+      const hidden=(p,q)=>{
+        const eye={x:p.x,y:p.y+world.eye,z:p.z};
+        return blocked(eye,q) && blocked(eye,q,-3) && blocked(eye,q,-5) &&
+          blocked(eye,q,.75) && blocked(eye,q,-2,1.5) && blocked(eye,q,-2,-1.5) &&
+          blocked(eye,q,1,5) && blocked(eye,q,1,-5);
+      };
+      pairs[key]=hidden(a,b) && hidden(b,a)?1:-1;
+    }
+    return pairs[key]>0;
+  }
+  function hiddenFromCamera(cam,p) {
+    const dx=p.x-cam.x,dz=p.z-cam.z;
+    // Check the whole forward view with extra margin for wide displays.
+    if(dx*Math.sin(cam.yaw)-dz*Math.cos(cam.yaw) < Math.hypot(dx,dz)*.48)return true;
+    return blocked(cam,p) && blocked(cam,p,-3);
+  }
+  // Every game size uses a prefix of this formation. The first two seats
+  // must make a good duel, and every additional seat must stay out of
+  // sight of all rivals, including in a full free-for-all.
+  function pickStarts(center,kind,ux,uz,path,keepClear) {
+    const solo=kind==='solo',flags=kind==='flags',pool=[];
+    for(const i of queue) {
+      if(i<0)break;
+      const p=nodes[i];
+      if(p?.id===undefined || path[i]<30 || !keepClear(p))continue;
+      const along=(p.x-center.x)*ux+(p.z-center.z)*uz;
+      if(!solo && Math.abs(along)<52)continue;
+      pool.push({p,along,walk:path[i]*step});
+    }
+    const starts=[],views=[];
+    for(let k=0;k<8;k++) {
+      // Pair team arrivals by walking distance to the neutral focus,
+      // keeping teammates on the same approach and off the objectives.
+      const side=k%2?-1:1;
+      const ally=j=>!solo && k%2===j%2;
+      const target=!solo && k%2 ? path[starts[k-1].i]*step : solo?212:flags?146:168;
+      let best=-Infinity,pick;
+      for(const {p,along,walk} of pool) {
+        if(!solo && along*side<52)continue;
+        if(solo && k<2 && walk>288)continue;
+        if(k===1 && sq(starts[0],p)<165**2)continue;
+        if(!solo && k>=2 && sq(starts[k%2],p)>86**2)continue;
+        if(!solo && k%2 && Math.abs(walk-target)>28)continue;
+        let gap=Infinity;
+        for(const q of starts)gap=Math.min(gap,sq(p,q));
+        if(gap<(solo?84:18)**2)continue;
+        const score=Math.min(Math.sqrt(gap),solo?185:36) + Math.min(p.clear,18)*.7 -
+          Math.abs(walk-target)*.45 + (k<2?along*side*.24:0) + rand()*18;
+        if(score<=best)continue;
+        if(starts.some((q,j)=>!ally(j) && !sheltered(p,q)))continue;
+        if(k) {
+          const cam=view(p,center);
+          if(starts.some((q,j)=>!ally(j) && (!hiddenFromCamera(cam,q) || !hiddenFromCamera(views[j],p))))continue;
+          views[k]=cam;
+        }
+        pick=p;best=score;
+      }
+      if(!pick)return;
+      starts.push(pick);
+      if(!k)views[0]=view(pick,center);
+    }
+    return starts;
+  }
+  // Keep the objective corridors open for runners. Select each team's
+  // starting positions beyond the lanes, on a covered walking approach.
   function formation(center,kind,angle) {
     const posts=kind==='posts',shift=kind==='shift',flags=kind==='flags';
     const ux=Math.cos(angle),uz=Math.sin(angle);
     const offset=d=>Math.round(ux*d/step)+w*Math.round(uz*d/step);
     const gap=posts?68:flags?48:44+4*Math.floor(rand()*3);
-    const start=offset(gap),a=nodes[center.i+start],b=nodes[center.i-start];
-    if(!a?.spawn || !b?.spawn || a.clear<6 || b.clear<6 || Math.abs(a.y-b.y)>.04)return;
+    if(posts || flags || shift) {
+      const start=offset(gap),a=nodes[center.i+start],b=nodes[center.i-start];
+      if(!a?.spawn || !b?.spawn || a.clear<6 || b.clear<6 || Math.abs(a.y-b.y)>.04 || !line(a,b))return;
+    }
     let goals=[];
     if(flags) {
       const delta=offset(68);
@@ -99,31 +190,11 @@ function bake(world) {
       goals=[nodes[center.i-delta],center,nodes[center.i+delta]];
       if(goals.some(p=>!p || p.clear<14.1))return;
     } else if(shift)goals=[center];
-    if(!line(a,b))return;
     const keepClear=p=>goals.every(q=>sq(p,q)>=(flags?16:posts?20:24)**2);
-    const starts=[a,b];
     const pool=around(center,kind==='solo'?158:112);
-    const path=routes(center);
-    // The extra seats in a free-for-all surround the fight. A team starts
-    // on its side of the lane, with room to move as soon as the clock runs.
-    const ffa=kind==='solo';
-    for(let k=2;k<8;k++) {
-      const side=k%2?-1:1;
-      let pick,top=-Infinity;
-      for(const p of pool) {
-        if(!p.spawn || p.clear<4 || path[p.i]>(ffa?51:34) || !keepClear(p))continue;
-        const along=((p.x-center.x)*ux+(p.z-center.z)*uz)*side;
-        if(!ffa && (along<gap-11 || along>gap+36 || sq(p,starts[k%2])>54**2))continue;
-        let separation=Infinity;
-        for(const q of starts)separation=Math.min(separation,sq(p,q));
-        if(separation<(ffa?40:16)**2)continue;
-        const score=Math.min(ffa?88:33,Math.sqrt(separation))+Math.min(p.clear,14)*.45-
-          (ffa?Math.abs(path[p.i]*step-104)*.19:Math.abs(along-gap)*.53)+rand()*6;
-        if(score>top){pick=p;top=score;}
-      }
-      if(!pick)return;
-      starts.push(pick);
-    }
+    const path=distances(nav,center,kind==='solo'?150:76,field,queue);
+    const starts=pickStarts(center,kind,ux,uz,path,keepClear);
+    if(!starts)return false;
     if(shift) {
       // Use the same eight stops throughout a replay, including after a
       // Worker restore. Keep all future stops off the starting positions.
@@ -164,18 +235,24 @@ function bake(world) {
       cases.push(pick);
     }
     const ids=list=>list.map(p=>p.i);
-    return {starts:ids(starts),goals:ids(goals),cases:ids(cases)};
+    return {focus:center.i,starts:ids(starts),goals:ids(goals),cases:ids(cases)};
   }
   const areas=[],ranges={};
   for(const kind of ['solo','teams','flags','posts','shift']) {
     const from=areas.length;
     const groups=shuffle([...bins.values()]);
     const choices=groups.map(list=>shuffle([...list]).filter(p=>p.clear>=(kind==='shift'?19.1:kind==='posts'?14.1:5)));
-    for(let pass=0;pass<3;pass++)for(const bucket of choices) {
-      for(let j=0;j<18 && bucket.length;j++) {
+    const passes=kind==='solo'?3:5,attempts=kind==='solo'?6:14;
+    for(let pass=0;pass<passes;pass++)for(const bucket of choices) {
+      for(let j=0;j<attempts && bucket.length;j++) {
         const c=bucket.pop(),start=Math.floor(rand()*32);
         let item;
-        for(let k=0;k<16 && !item;k++)item=formation(c,kind,(start+k*7)*Math.PI/16);
+        for(let k=0;k<16 && !item;k++) {
+          item=formation(c,kind,(start+k*7)*Math.PI/16);
+          // Rotate to find a valid goal corridor. If the surrounding
+          // streets lack cover, try another centre on this block.
+          if(item===false)break;
+        }
         if(item){areas.push(item);break;}
       }
     }

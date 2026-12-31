@@ -148,8 +148,10 @@ test('a stationary player pushed off a low fence on rejoin falls in prediction a
 });
 
 test('a hedge below the eye ray cannot hide the upper body behind the camera',()=>{
-  const world=require('../dist/arena/world.json'),{walker}=layout(world);
-  const me=createDuel(world,null,[0,1],'solo',[],157).peek()[0];
+  // The hedge sits nine units behind the player, below eye level but
+  // high enough to intersect the camera's line to the upper body.
+  const world={...flat,boxes:[[0,49,8,.5,1,0]],cover:[10]},{walker}=layout(world);
+  const me=createDuel(world).peek()[0];
   const eye=motion.camera(walker,world,me,true);
   assert.ok(eye.distance>6 && eye.distance<11);
   const torso={...me,y:me.y-3.4},axis=[eye.x-me.x,eye.y-torso.y,eye.z-me.z];

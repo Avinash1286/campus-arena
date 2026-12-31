@@ -136,9 +136,13 @@ for (const backend of ['Node','Worker']) {
     assert.deepEqual((await send(0,ping({round:2}))).marks,[]);
     if (cloud) for (const bad of [{round:'1'},{yaw:null},{pitch:2}])
       assert.equal((await cloud.post(peers[0],ping(bad)))[0].type,'error');
+    // Seat 0 receives rounded positions. Use seat 3's full snapshot of
+    // the same tick for the exact ray origin used to calculate each mark.
+    const full=(await send(3)).match;
+    assert.equal(full.tick,first.match.tick);
     const expected=[[],[]];
     for (const id of [3,1,0,4]) {
-      const player=first.match.players[id];
+      const player=full.players[id];
       const aim=ping({yaw:id*.5,third:id===0,id:7,team:8,x:1,y:2,z:3,until:1e7});
       const team=expected[player.team];
       team.push(mark(layout(world).walker,world,player,id,aim,first.match.tick));

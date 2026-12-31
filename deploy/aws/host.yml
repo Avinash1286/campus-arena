@@ -1,0 +1,142 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Campus Arena single Node host or isolated temporary staging client
+Parameters:
+  Vpc:
+    Type: AWS::EC2::VPC::Id
+  Subnet:
+    Type: AWS::EC2::Subnet::Id
+  MachineImage:
+    Type: AWS::EC2::Image::Id
+  InstanceType:
+    Type: String
+    Default: c8g.large
+    AllowedValues: [c8g.large, c7g.large, c8g.xlarge, c7g.xlarge]
+  Purpose:
+    Type: String
+    Default: game
+    AllowedValues: [game, qa]
+  CloudFrontPrefixList:
+    Type: String
+    AllowedPattern: 'pl-[0-9a-f]+'
+Conditions:
+  Game: !Equals [!Ref Purpose, game]
+Resources:
+  ArtifactBucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: {SSEAlgorithm: AES256}
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireReleases
+            Status: Enabled
+            ExpirationInDays: 3
+            AbortIncompleteMultipartUpload: {DaysAfterInitiation: 1}
+  HostRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: {Service: ec2.amazonaws.com}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: ArenaHost
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ssm:UpdateInstanceInformation
+                  - ssmmessages:CreateControlChannel
+                  - ssmmessages:CreateDataChannel
+                  - ssmmessages:OpenControlChannel
+                  - ssmmessages:OpenDataChannel
+                Resource: '*'
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${ArtifactBucket.Arn}/release/*'
+              - Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${ArtifactBucket.Arn}/results/*'
+              - Effect: Allow
+                Action: ssm:GetParameter
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/campus-arena/staging'
+                  - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/campus-arena/${Purpose}/origin'
+  InstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles: [!Ref HostRole]
+  Firewall:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      VpcId: !Ref Vpc
+      GroupDescription: Campus Arena - no SSH or direct client ingress
+      SecurityGroupIngress: !If
+        - Game
+        - - IpProtocol: tcp
+            FromPort: 8080
+            ToPort: 8080
+            SourcePrefixListId: !Ref CloudFrontPrefixList
+            Description: CloudFront origin connections only
+        - !Ref AWS::NoValue
+  Launch:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        ImageId: !Ref MachineImage
+        InstanceType: !Ref InstanceType
+        InstanceInitiatedShutdownBehavior: !If [Game, stop, terminate]
+        IamInstanceProfile: {Arn: !GetAtt InstanceProfile.Arn}
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: required
+          HttpPutResponseHopLimit: 1
+        NetworkInterfaces:
+          - DeviceIndex: 0
+            AssociatePublicIpAddress: true
+            SubnetId: !Ref Subnet
+            Groups: [!Ref Firewall]
+            DeleteOnTermination: true
+        BlockDeviceMappings:
+          - DeviceName: /dev/xvda
+            Ebs: {VolumeType: gp3, VolumeSize: 16, Encrypted: true, DeleteOnTermination: true}
+        TagSpecifications:
+          - ResourceType: instance
+            Tags:
+              - {Key: Name, Value: !Ref 'AWS::StackName'}
+              - {Key: Project, Value: campus-arena}
+              - {Key: Purpose, Value: !Ref Purpose}
+          - ResourceType: volume
+            Tags:
+              - {Key: Project, Value: campus-arena}
+        UserData:
+          Fn::Base64: !If
+            - Game
+            - |
+              #!/bin/bash
+              systemctl enable --now amazon-ssm-agent
+            - |
+              #!/bin/bash
+              systemctl enable --now amazon-ssm-agent
+              shutdown -h +180
+  Host:
+    Type: AWS::EC2::Instance
+    Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref Launch
+        Version: !GetAtt Launch.LatestVersionNumber
+Outputs:
+  Host: {Value: !Ref Host}
+  Bucket: {Value: !Ref ArtifactBucket}
+  Firewall: {Value: !Ref Firewall}
+  PrivateDns: {Value: !GetAtt Host.PrivateDnsName}
+  PublicDns: {Value: !GetAtt Host.PublicDnsName}

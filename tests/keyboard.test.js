@@ -65,6 +65,8 @@ test('Escape opens a keyboard-navigable match menu and restores game focus',asyn
     assert.equal(await page.textContent('#'+label),(before+change)+'%');
   }
   await page.keyboard.press('Tab');
+  assert.equal(await focus(),'matchTimeOfDay');
+  await page.keyboard.press('Tab');
   assert.equal(await focus(),'instructions');
   await page.keyboard.press('Enter');
   await page.locator('#guide').waitFor();

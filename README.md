@@ -6,17 +6,23 @@ For a new checkout, start with [Build on a fresh machine](#build-on-a-fresh-mach
 
 ## Play with friends
 
-1. Open [Campus Arena](https://campus-arena-duels.abinashyadav3-141.chatgpt.site/). Choose a mode and the maximum room size. For a duel, choose **Free-for-all** and **2**.
+1. Open [Campus Arena](https://campus-arena-lovat.vercel.app/). Choose a mode and the maximum room size. For a duel, choose **Free-for-all** and **2**.
 2. Enter an optional nickname and select **Create room**. Use **Copy link** to invite friends. Anyone with the link or the eight-character code can take an open seat before the round starts.
 3. Friends open the link and choose **Join match**, or choose **Join room** on the home screen and paste the code or link. Wait until everyone you want to play with has joined.
-4. Choose your starting gun with **Loadout**. Everyone selects **Ready up**. At least two players are required. The three-second countdown starts as soon as everyone in the room is ready, even if there are spare seats.
+4. Select the **Starting weapon** panel to preview a gun, then choose **Equip**. Everyone selects **Ready up**. At least two players are required. The three-second countdown starts as soon as everyone in the room is ready, even if there are spare seats.
 5. Vote for **Rematch** at the results screen to play again. New guests can join between rounds.
 
-To learn the controls, choose **Practice**. Pick one to seven bots and a difficulty. Practice runs on your device after loading the map. It uses the same starting areas, objectives and respawn rules as multiplayer. You can warm up before joining a friend and return to your pending invitation.
+### Play solo
+
+Choose **Campus Hunt** for a single life against seven bots. Select Casual, Normal or Pro, then **Start hunt**. The bots start in different parts of the campus, patrol connected paths and investigate gunfire and running footsteps. Break their line of sight and move quietly to leave them searching your last known position. Eliminate all seven and survive to win. There is no time limit. **Hunt again** gives you a fresh layout.
+
+To learn the controls, choose **Practice**. Pick one to seven bots and a difficulty. Practice uses the same starting areas, objectives and respawn rules as multiplayer. Both solo modes run on your device after loading the map and preserve a pending room invitation.
+
+Choose **Morning**, **Midday**, **Overcast**, **Golden hour** or **Night** beside the sun icon or in the in-game menu. The choice stays on this device and changes the lighting immediately. Other players control their own view.
 
 ### Free roam and fullscreen
 
-Select **Free roam** below **Practice** to start just inside the main gate. You can explore alone with an unarmed third-person character. There are no opponents, pickups or time limit. Move with **WASD**, hold **Shift** to sprint, press **Space** to jump and use **C** to crouch or slide. Click to look around with the mouse. On a phone, use the left pad and drag on the right.
+Select **Free roam** beside **Practice** to start just inside the main gate. You can explore alone with an unarmed third-person character. There are no opponents, pickups or time limit. Move with **WASD**, hold **Shift** to sprint, press **Space** to jump and use **C** to crouch or slide. Click to look around with the mouse. On a phone, use the left pad and drag on the right.
 
 Press **V** or tap **3P** to switch cameras. Free roam always starts in third person and keeps your match camera setting separate. **Esc** or the menu button pauses exploration. Choose **Leave free roam** to return to the same screen, including any pending room invitation.
 
@@ -37,6 +43,7 @@ A round can open anywhere from the main gate to the court or the streets between
 
 Each player starts with 100 shield. Weapon, range and hit location affect damage. The number next to the crosshair shows confirmed damage. Quick hits on the same opponent add up, and amber marks a critical hit. A tag sends you to a new location after three seconds. The game looks for a clear exit near the fight and checks cover, enemy movement, recent deaths, pickups and predicted grenade blasts. Your two seconds of protection end early when you fire, throw a grenade or take the other team's flag.
 
+- Starts and respawns favor positions behind cover, with space to move before meeting a rival. Look for names above visible players. Solid cover hides the name as well as the player.
 - Each life starts with one grenade. The fuse lasts 2.2 seconds, including bounces. Walls shield players from the blast. Your own grenade can hurt you.
 - Walk over a teal case to recover up to 40 shield or an amber case to fill all six magazines. Cases are shared. A used case reappears in 22 seconds.
 - In team modes, mark a location under your reticle. Only your team sees the ping, and it disappears after six seconds. Use the compass to call out a bearing.
@@ -50,7 +57,7 @@ If a connection drops, return in the same tab. The server holds your seat for 20
 | Move and sprint | WASD, hold Shift while moving forward | Left pad, push to the edge to sprint |
 | Look | Click the game, then move the mouse | Drag on the right |
 | Fire | Hold left click or F | Hold Fire and drag to follow a target |
-| Aim down sights | Hold right click | Tap the crosshair button beside Fire |
+| Aim down sights | Hold right click | Tap Aim to toggle or slide from Aim onto Fire |
 | Jump | Space | Up arrow |
 | Crouch or slide | Hold C, start during a sprint to slide | Tap the down arrow |
 | Change weapon | 1–6, wheel or Q | Tap the double arrows to cycle, hold to pick |
@@ -65,6 +72,8 @@ If a connection drops, return in the same tab. The server holds your seat for 20
 
 The six slots hold the Kestrel carbine, Swift SMG, Breaker pump shotgun, Lynx marksman rifle, Finch pistol and Bison light machine gun. Magazines retain their own ammo when switching. Empty weapons reload automatically. Use headphones to tell which direction shots, footsteps, reloads and grenade bounces come from. Crouching quiets footsteps.
 
+**Two-thumb play.** Keep your left thumb on the pad. Hold **Aim** with your right thumb, slide it onto **Fire**, then drag to follow your target. Lifting your right thumb stops firing and returns to your previous sight setting. You can also drag straight from **Fire** to shoot without raising the sights.
+
 For the longest sight, select **4** for the Lynx and hold the right mouse button or tap Aim. The 6× view is confined to the glass. Watch the ground outside the scope for movement. Kestrel has 1.5×, Swift 1.25× and Bison 2×. All four bring you up to the eyepiece from either camera, then return to your chosen view when you stop aiming. Breaker and Finch have iron sights.
 
 Phones require landscape. The game requests fullscreen and orientation lock on entry. Where a browser or device denies those requests, rotate manually to use the full available browser area. Keep **Graphics** set to **Auto** for adaptive resolution and automatic Lite fallback. **3D** uses WebGL 2, **Native** targets the display resolution within GPU limits, and **Lite** uses a reduced campus mesh with software depth testing. A simpler canvas fallback supports browsers without WebAssembly. Collision heights and hit regions approximate the visible geometry.
@@ -75,7 +84,7 @@ Run `npm start` in a built checkout and open [the local menu](http://127.0.0.1:3
 
 | Route | What opens |
 |---|---|
-| `/` | Online rooms for 2–8, bot practice, Free roam, controls and credits |
+| `/` | Online rooms for 2–8, Campus Hunt, Practice, Free roam, controls and credits |
 | `/walk/?at=1` | The original standalone walk, available by direct link |
 | `/passport/` | The original stamp challenge, available by direct link |
 | `/THIRD_PARTY_NOTICES.txt` | Attribution and full upstream MIT license |
@@ -104,6 +113,7 @@ On Windows use `py -3.11 -m venv .venv` and `.venv\Scripts\python.exe -m pip ins
 - `npm run test:arena:browser` checks desktop, touch, invite links, reconnects, eight browser guests and the sound bank. Use a local Chromium executable. Set `CHROMIUM` to its path if needed.
 - `npm run test:arena:webgl` draws the full 3D scene with Chromium's software WebGL backend. It checks first-person hands, the shoulder camera and indirect light. It also compares the Lynx glass to a separate 6× reference render and checks that the surroundings stay at 1×.
 - `npm run bench:arena` simulates eight clients at several latency and jitter levels. The output measures the simulation and transport, independently of graphics performance.
+- `npm run bench:mobile` plays Campus Hunt with two simulated thumbs at 800×360 in Chromium. It reports frame intervals, time in the draw callback and stick layout reads in Lite at normal speed and with 4× CPU slowdown. Pass `-- --auto` to test Auto on the available GPU. Set `CHROMIUM` as above. Compare runs on the same machine with other heavy applications closed. A throttled desktop browser cannot predict a particular phone's frame rate.
 - [Local multiplayer stress tests](tools/stress/README.md) measure live rooms against an isolated Worker with local D1 or the Node WebSocket server. The runner starts its own loopback server and accepts no external targets.
 - `npm run art:arena` uses Chromium to bake Lite weapon and character sprites after a model change. Rebuild the arena to serve the new sprites.
 - `npm run art:roam` regenerates the unarmed Free roam character sheet for Lite graphics.
@@ -115,7 +125,7 @@ The Linux build can produce a different model key from the precomputed visibilit
 
 ## Source and rights
 
-The first local commit preserves all 113 tracked files from upstream revision `70779fbee211943a2059b027eb21acd8c05b8f1a`. The independent game is deployed to Sites. The upstream checkout and its remote are separate. The repository includes the original buildings, campus layout, emblems, wall paintings and photo-derived artwork. The menu illustration is a stylized view of the generated model. Its framing and lighting have no effect on the walk.
+The first local commit preserves all 113 tracked files from upstream revision `70779fbee211943a2059b027eb21acd8c05b8f1a`. The [current deployment](deploy/aws/README.md) uses Vercel and AWS. The upstream checkout and its remote are separate. The repository includes the original buildings, campus layout, emblems, wall paintings and photo-derived artwork. The [menu illustration](docs/BATTLE-ART.md) uses an in-game view of the campus gate as its reference.
 
 The project owner confirmed permission for the public full-map browser release. See [permissions](docs/PERMISSIONS.md) for future uses. The original [MIT license](LICENSE), [rights exclusions](NOTICE.md) and [attribution](THIRD_PARTY_NOTICES.txt) are retained. This project is unofficial.
 

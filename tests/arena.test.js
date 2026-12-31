@@ -45,7 +45,9 @@ test('the menu provides in-game exploration and the original standalone pages st
     return response;
   };
   const menu = await (await get(base)).text();
-  assert.match(menu, /<title>Campus Arena · Multiplayer<\/title>/);
+  assert.match(menu, /<title>Campus Arena · Solo and Multiplayer<\/title>/);
+  assert.match(menu, /id="hunt"/);
+  assert.match(menu, /src="battle.webp"/);
   assert.match(menu, /id="roam"/);
   assert.match(menu, /id="screenToggle"/);
   assert.doesNotMatch(menu, /Campus Passport|href="\/(?:walk|passport)\//i);

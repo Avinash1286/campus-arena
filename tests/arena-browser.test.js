@@ -9,6 +9,8 @@ const {DatabaseSync}=require('node:sqlite');
 const {once}=require('node:events');
 const {setTimeout:delay}=require('node:timers/promises');
 const {chromium}=require('playwright-core');
+const {shot:hasSight,chase}=require('./pursuit');
+const {expand}=require('../src/arena/wire');
 const fs=require('node:fs'),path=require('node:path'),http=require('node:http');
 const dist=path.resolve(__dirname,'../dist');
 const capture=process.env.ARENA_CAPTURES;
@@ -102,6 +104,53 @@ const signal=p=>p.waitForFunction(()=>document.querySelector('#scoreB').textCont
 const value=(p,id)=>p.textContent('#'+id);
 const leave=async p=>{await p.click('#menu');await p.click('#exit');};
 const zeroShifts=async p=>assert.deepEqual(await p.evaluate(()=>window.shifts),[]);
+
+// Move with the normal keyboard and look controls. Both the bytes on the
+// network and the positions used to steer come from the distributed game.
+async function findRival(host,origin) {
+  async function players() {
+    const response=await host.waitForResponse(r=>r.url()===origin+'/api/duel' && r.status()===200);
+    const packet=(await response.json()).messages.find(m=>m.type==='state');
+    return expand(packet).match.players;
+  }
+  const [start,rival]=await players();
+  if (start.team>=0) assert.notEqual(start.team,rival.team);
+  assert.equal(hasSight(start,rival),null,'a player cannot shoot straight out of spawn');
+  let facing=start.yaw;
+  async function look(yaw,pitch=0) {
+    await host.locator('#game').evaluate((game,{dx,dy})=>{
+      const scale=Math.min(innerWidth,innerHeight)/3;
+      const pointer=(type,x,y)=>game.dispatchEvent(new PointerEvent(type,{
+        pointerType:'touch',pointerId:18,button:0,bubbles:true,clientX:400+x,clientY:218+y}));
+      pointer('pointerdown',0,0);
+      pointer('pointermove',dx*scale,-dy*scale);
+      pointer('pointerup',dx*scale,-dy*scale);
+    },{dx:yaw-facing,dy:pitch});
+    facing=yaw;
+  }
+  let me=start,target=rival,walking=false;
+  const deadline=Date.now()+25000;
+  try {
+    while (Date.now()<deadline) {
+      if (hasSight(me,target) && hasSight(me,{...target,y:target.y-3})) {
+        if (walking) {await host.keyboard.up('w');walking=false;}
+        if (Math.hypot(me.vx,me.vz)<.01) {
+          assert.ok(Math.hypot(me.x-start.x,me.z-start.z)>5);
+          const distance=Math.hypot(target.x-me.x,target.z-me.z);
+          await look(Math.atan2(target.x-me.x,me.z-target.z),Math.atan2(target.y-3-me.y,distance)-me.pitch);
+          return;
+        }
+      } else {
+        await look(chase(me,target).yaw);
+        if (!walking) {await host.keyboard.down('w');walking=true;}
+      }
+      [me,target]=await players();
+    }
+    assert.fail('Did not find a clear lane after walking from cover');
+  } finally {
+    if (walking) await host.keyboard.up('w');
+  }
+}
 
 test('desktop fullscreen follows the player through free roam, its menu and the practice lobby',async t=>{
   const app=await service(t),p=await app.open();
@@ -207,12 +256,12 @@ test('Free roam can be cancelled and retried without losing a pending invitation
   let release;
   const hold=new Promise(resolve=>{release=resolve;});
   let requests=0;
-  await p.route('**/world.json?v=3',async route=>{
+  await p.route('**/world.json?v=4',async route=>{
     if (++requests===1) await hold;
     else if (requests===2) return route.fulfill({status:503});
     return route.continue();
   });
-  const loading=p.waitForRequest('**/world.json?v=3');
+  const loading=p.waitForRequest('**/world.json?v=4');
   await p.click('#roam');await loading;
   assert.equal(await p.isDisabled('#practice'),true);
   await p.click('#roam');
@@ -231,6 +280,8 @@ test('Free roam can be cancelled and retried without losing a pending invitation
 });
 
 test('full mobile and desktop match, permissions, rejoin, scoring, shield and explicit leave',async t=>{
+  // A reproducible covered opening with a short route to the other player.
+  t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(30));
   const app=await service(t);
   const a=await app.open(),b=await app.open(390,844,true);
   await a.goto(app.origin);
@@ -253,6 +304,7 @@ test('full mobile and desktop match, permissions, rejoin, scoring, shield and ex
   await Promise.all([match(a),match(b)]);
   await shot(b,'landscape');
   assert.equal(await b.getAttribute('#scene canvas','data-renderer'),'depth');
+  await findRival(a,app.origin);
   await a.keyboard.down('f');
   await signal(b);await a.keyboard.up('f');
   await a.waitForFunction(()=>document.querySelector('#scoreA').textContent==='1');
@@ -276,6 +328,7 @@ test('full mobile and desktop match, permissions, rejoin, scoring, shield and ex
 });
 
 test('eight browser guests share team state, a ninth is rejected and all can leave',async t=>{
+  t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(4));
   const app=await service(t);
   const group=await Promise.all(Array.from({length:8},()=>app.open(824,460)));
   const host=group[0];
@@ -295,24 +348,7 @@ test('eight browser guests share team state, a ninth is rejected and all can lea
   const green=await Promise.all(group.map(p=>value(p,'playerName')));
   assert.equal(green.filter(t=>t==='Lime').length,4);
   assert.equal(green.filter(t=>t==='Ember').length,4);
-  // Seats 0 and 1 share a clear lane for every map rotation. Aim for the
-  // opposing torso with a normal drag, without changing simulation state.
-  const response=await host.waitForResponse(r=>r.url()===app.origin+'/api/duel' && r.status()===200);
-  const packet=(await response.json()).messages.find(m=>m.type==='state');
-  const [me,...others]=require('../src/arena/wire').expand(packet).match.players;
-  const target=others[0];
-  assert.notEqual(me.team,target.team);
-  const distance=Math.hypot(target.x-me.x,target.z-me.z);
-  const yaw=Math.atan2(target.x-me.x,me.z-target.z)-me.yaw;
-  const pitch=Math.atan2(target.y-3-me.y,distance)-me.pitch;
-  await host.locator('#game').evaluate((game,{yaw,pitch})=>{
-    const scale=Math.min(innerWidth,innerHeight)/3;
-    const pointer=(type,dx,dy)=>game.dispatchEvent(new PointerEvent(type,{
-      pointerType:'touch',pointerId:18,button:0,bubbles:true,clientX:400+dx,clientY:218+dy}));
-    pointer('pointerdown',0,0);
-    pointer('pointermove',yaw*scale,-pitch*scale);
-    pointer('pointerup',yaw*scale,-pitch*scale);
-  },{yaw,pitch});
+  await findRival(host,app.origin);
   await host.keyboard.down('f');
   await host.waitForFunction(()=>document.getElementById('scoreA').textContent==='1');
   await host.keyboard.up('f');

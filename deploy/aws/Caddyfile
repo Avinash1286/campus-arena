@@ -1,0 +1,23 @@
+{
+	admin off
+	auto_https off
+	persist_config off
+}
+
+:8080 {
+	@authorized {
+		path /ws /healthz
+		header X-Arena-Origin {$ORIGIN_KEY}
+		import /etc/campus-arena/access.caddy
+	}
+	handle @authorized {
+		import /etc/campus-arena/identity.caddy
+		reverse_proxy 127.0.0.1:3001 {
+			header_up -X-Arena-Origin
+			header_up -X-Arena-Test
+		}
+	}
+	handle {
+		respond 403
+	}
+}

@@ -1,0 +1,95 @@
+/* The same chevron and focus state on the launcher, lobby and pause menu. */
+body :is(#format,#capacity,#skill,#botCount,#timeOfDay,#quality,#matchTimeOfDay) {
+  appearance:none;
+  --arrow:var(--lime);
+  background-image:linear-gradient(45deg,transparent 47%,var(--arrow) 48% 70%,transparent 71%),
+    linear-gradient(135deg,transparent 28%,var(--arrow) 29% 51%,transparent 52%);
+  background-size:6px 6px;
+  background-repeat:no-repeat;
+  background-position:right 14px center,right 9px center;
+  padding-right:29px;
+  border-color:#b9ced34a;
+}
+#entry #capacity,#overlay #matchTimeOfDay,#setup :is(#skill,#botCount) { padding-right:28px }
+#setup :is(#skill,#botCount) { padding-left:9px; border:1px solid #c5e7da42; background-color:#061619 }
+body select[aria-controls=arenaPicker]:disabled { --arrow:#8a999c }
+body select[aria-expanded=true]:not(#capacity),body #entry .capacity:has([aria-expanded=true]) {
+  color:var(--paper); outline:1px solid var(--lime); outline-offset:-1px; background-color:#142a28;
+}
+body select[aria-expanded=true][aria-controls=arenaPicker] { --arrow:#fff }
+.pickerLayer {
+  position:fixed; z-index:32; pointer-events:none;
+  inset:max(8px,env(safe-area-inset-top)) max(8px,env(safe-area-inset-right))
+    max(8px,env(safe-area-inset-bottom)) max(8px,env(safe-area-inset-left));
+}
+#arenaPicker {
+  position:absolute; width:166px; max-width:100%; box-sizing:border-box;
+  overflow:auto; overscroll-behavior:contain; scrollbar-width:thin; scrollbar-color:#537067 #0c1b20;
+  padding:5px; border:1px solid #698182; border-top:2px solid var(--lime); outline:none;
+  box-shadow:0 12px 28px #0009,0 1px 6px #00101255; background:#08171c;
+  color:#eef5f4; font:700 15px/1.2 Arial,sans-serif; text-align:left;
+  pointer-events:auto; user-select:none; -webkit-user-select:none; cursor:pointer;
+}
+#arenaPicker[data-kind=light] { width:235px }
+#arenaPicker:is([data-kind=format],[data-kind=quality]) { width:294px }
+#arenaPicker [role=option] {
+  display:flex; align-items:center; gap:12px; min-height:44px; padding:8px 12px;
+  border-left:2px solid transparent;
+}
+#arenaPicker [role=option] > * { pointer-events:none }
+#arenaPicker [role=option] span span { display:block; font:400 12px/1.3 Arial,sans-serif; color:#c0d1d2; margin-top:3px }
+#arenaPicker [aria-selected=true] { color:var(--lime); background:#20332a; border-left-color:var(--lime) }
+#arenaPicker [aria-selected=true]::after {
+  content:""; width:6px; height:11px; flex:none; border:solid currentColor; border-width:0 2px 2px 0;
+  transform:translateY(-1px) rotate(45deg); margin-left:auto; margin-right:4px;
+}
+#arenaPicker .current { background-color:#1a353b }
+#arenaPicker .current[aria-selected=true] { background:#2c432d }
+#arenaPicker:focus-visible .current { box-shadow:inset 0 0 0 1px #c5fa4cb0 }
+#arenaPicker svg { width:22px; height:22px }
+#arenaPicker .skySample {
+  display:block; position:relative; overflow:hidden; flex:none; width:52px; height:29px;
+  border-radius:2px; background:radial-gradient(circle at 66% 28%,#fff 0 3px,transparent 4px),linear-gradient(#3580bf,#adedff 80%);
+}
+#arenaPicker .skySample::after {
+  content:""; position:absolute; inset:0;
+  background:linear-gradient(150deg,#38515d,#193338);
+  clip-path:polygon(0 60%,17% 39%,42% 74%,55% 64%,62% 67%,78% 52%,100% 71%,100% 100%,0 100%);
+}
+#arenaPicker .morning { background:radial-gradient(circle at 61% 52%,#fffbdb 0 4px,transparent 5px),linear-gradient(#649bc2,#ffd39a 66%) }
+#arenaPicker .overcast { background:radial-gradient(ellipse at 50% 45%,#e1eaed,transparent 68%),linear-gradient(#576772,#c5d4d9) }
+#arenaPicker .golden { background:radial-gradient(circle at 43% 65%,#ffef9c 0 5px,transparent 6px),linear-gradient(#bf5553,#ffa143 52%,#ffdb76) }
+#arenaPicker .night {
+  background:radial-gradient(circle at 69% 26%,#182b58 0 4px,transparent 5px),
+    radial-gradient(circle at 65% 31%,#fff 0 4px,transparent 5px),
+    radial-gradient(circle at 35% 27%,#fff 0 .6px,transparent 1px),linear-gradient(#0d1639,#415f9f);
+}
+#arenaPicker .night::after { background:#0a132a }
+@media (max-height:480px) {
+  #arenaPicker { padding:3px; font-size:14px }
+  #arenaPicker [role=option] { min-height:38px; gap:9px; padding:5px 9px }
+  #arenaPicker .skySample { width:40px; height:24px }
+  #arenaPicker [role=option] span span { margin-top:1px; font-size:11px }
+  #overlay #matchTimeOfDay { padding-right:23px }
+  #setup :is(#skill,#botCount) { padding-right:24px; padding-left:6px }
+  #arenaPicker:is([data-kind=capacity],[data-kind=botCount]) {
+    display:grid; grid-template-columns:1fr 1fr; width:246px;
+  }
+  #arenaPicker:is([data-kind=capacity],[data-kind=botCount]) [role=option] { gap:4px }
+  .hunting #setup { padding-inline:9px }
+  .hunting #huntCount { font-size:14px; white-space:nowrap }
+  .hunting .seats b { width:auto }
+}
+@media (max-height:370px) {
+  #arenaPicker [role=option] span span { display:none }
+  #arenaPicker:is([data-kind=format],[data-kind=quality]) { width:193px }
+  #entry #capacity { padding-right:21px }
+  body :is(#format,#capacity,#skill,#botCount,#timeOfDay,#quality,#matchTimeOfDay) {
+    background-position:right 10px center,right 5px center;
+  }
+}
+@media (prefers-reduced-motion:no-preference) {
+  #arenaPicker { animation:pickerIn .11s ease-out }
+  @keyframes pickerIn { from {opacity:.25} }
+}
+#game #arenaPicker,#game #arenaPicker * { touch-action:pan-y }

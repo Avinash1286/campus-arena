@@ -26,7 +26,11 @@ function fixture(storage=new Map()) {
     return n;
   }
   const context={
-    currentTime:1,state:'suspended',destination:{},
+    currentTime:1,state:'suspended',destination:{},sampleRate:48000,
+    createBuffer(channels,frames,rate) {
+      const data=Array.from({length:channels},()=>new Float32Array(frames));
+      return {duration:frames/rate,getChannelData:i=>data[i]};
+    },
     async resume(){state.resumes++;this.state='running';},
     async decodeAudioData(){state.decodes++;return {duration:cues.air[0]+cues.air[1]+.0625};},
     createGain:()=>node('gain','gain'),
@@ -80,6 +84,69 @@ test('gesture gating, blocked audio, retry and one shared decode',async()=>{
   assert.equal(air.loopEnd,cues.air[0]+cues.air[1]);
 });
 
+test('loadout gestures use a single mixer and the latest preview, even while the bank is loading',async()=>{
+  const f=fixture(),s=f.create();
+  const element=()=>({dataset:{},style:{},children:[],setAttribute(){},focus(){},showModal(){},close(){},
+    append(...children){this.children.push(...children);}});
+  const ui={};
+  const document={createElement:element,getElementById:id=>ui[id]??=element()};
+  const storage=new Map();
+  const loadout=readFileSync(require.resolve('../src/arena/loadout.js'),'utf8');
+  runInNewContext(loadout+'\ncreateArenaLoadout(sound)',{ArenaGame,sound:s,document,
+    localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)}});
+  assert.equal(f.state.opened,0);
+  assert.equal(f.sources.length,0);
+  ui.loadout.onclick();
+  const first=f.active()[0];
+  assert.equal(first.time,f.context.currentTime);
+  assert.ok(first.buffer.getChannelData(0).some(v=>Math.abs(v)>.1));
+  ui.weaponList.children[2].onclick();
+  assert.ok(first.stopped);
+  assert.equal(f.active().length,1);
+  await s.unlock();
+  assert.equal(f.state.decodes,1);
+  assert.equal(f.sources.length,2); // no delayed draws from the network
+  const key=(key,repeat=false)=>ui.arsenal.onkeydown({key,repeat,preventDefault(){}});
+  key('ArrowRight');
+  assert.equal(f.active().length,1);
+  assert.ok(f.active()[0].offset>cues.bolt[0]);
+  key('4',true);
+  assert.equal(f.sources.length,3);
+  key('6');
+  assert.equal(f.sources.length,4);
+  ui.equip.onclick();
+  assert.equal(storage.get('arena-loadout'),'5');
+  assert.equal(f.active().at(-1).offset,cues.click[0]);
+  s.toggle();
+  ui.loadout.onclick();key('2');
+  assert.equal(f.active().length,0);
+  assert.equal(f.state.opened,1);
+});
+
+test('each draw uses a distinct handling sound, remote swaps do not interrupt the local draw',async()=>{
+  const f=fixture(),s=f.create();
+  await s.unlock();
+  const variations=new Set();
+  for(const [slot,clip] of ['equip','smallDraw','rack','bolt','smallDraw','belt'].entries()) {
+    s.drawWeapon(slot);
+    assert.equal(f.active().length,1);
+    const [draw]=f.active(),[from,length]=cues[clip];
+    assert.ok(draw.offset>=from && draw.offset+draw.duration<=from+length);
+    assert.equal(draw.time,f.context.currentTime);
+    assert.ok(draw.duration/draw.playbackRate.value<.4);
+    variations.add(clip+'@'+draw.playbackRate.value);
+  }
+  assert.equal(variations.size,6);
+  s.listen(listener);
+  const [local]=f.active();
+  s.drawWeapon(0,right);
+  assert.equal(f.active().length,2);
+  assert.equal(f.active()[0],local);
+  assert.ok(f.active()[1].time>local.time);
+  f.hide(true);s.drawWeapon(0);
+  assert.equal(f.active().length,0);
+});
+
 test('muting, switching maps and backgrounding discard scheduled audio and echo graphs',async()=>{
   const f=fixture(),s=f.create();
   const loading=s.unlock();
@@ -121,6 +188,7 @@ test('a blocked resume cannot accumulate gameplay sounds on a frozen clock',asyn
   f.hide(false);
   for(let i=0;i<16;i++) {
     s.shot(1,right,1);s.play('vest',.6);s.step(null,false,true,i);
+    s.drawWeapon(i%6);s.drawWeapon(i%6,right);
   }
   assert.ok(f.active().every(src=>src.loop));
   f.context.resume=resume;
@@ -278,7 +346,7 @@ test('Chromium renders the real bank with per-ear timing, attenuation and peak c
       Math.random=()=>.5;
       window.ArenaMotion={METERS_PER_UNIT:scale,clamp:(x,a,b)=>Math.max(a,Math.min(x,b)),
         trace:(w,map,o,d,dist)=>map.blocked?1:dist};
-      async function render(x,z,blocked=false,burst=false,yaw=0,slot=5) {
+      async function render(x,z,blocked=false,burst=false,yaw=0,slot=5,draw=false) {
         const ctx=new OfflineAudioContext(2,48000,48000);
         const resume=ctx.resume.bind(ctx);
         ctx.resume=async()=>{};
@@ -298,7 +366,8 @@ test('Chromium renders the real bank with per-ear timing, attenuation and peak c
             sound.play('heavy',.61,1,i?{x,y:0,z}:null,.8,j*.1);
           }
           for (let j=0;j<5;j++) sound.play('vest',.6,1,null,0,j*.1);
-        } else sound.shot(slot,x || z ? {x,y:0,z} : null);
+        } else if(draw) sound.drawWeapon(slot);
+        else sound.shot(slot,x || z ? {x,y:0,z} : null);
         await resume();
         const out=await rendering;
         return [0,1].map(channel=>{
@@ -310,12 +379,19 @@ test('Chromium renders the real bank with per-ear timing, attenuation and peak c
           return {peak,index,rms,attack};
         });
       }
-      const reports=[];
-      for(let i=0;i<weapons.length;i++)reports.push(await render(0,0,false,false,0,i));
-      return {reports,left:await render(-24,0),right:await render(24,0),front:await render(0,-24),
+      const reports=[],draws=[];
+      for(let i=0;i<weapons.length;i++) {
+        reports.push(await render(0,0,false,false,0,i));
+        draws.push(await render(0,0,false,false,0,i,true));
+      }
+      return {reports,draws,left:await render(-24,0),right:await render(24,0),front:await render(0,-24),
         turned:await render(24,0,false,false,Math.PI),far:await render(0,-200),
         blocked:await render(0,-24,true),burst:await render(0,-12,false,true)};
     },{mp3,cues,scale:ArenaMotion.METERS_PER_UNIT,weapons:ArenaGame.WEAPONS});
+    for(const [slot,ears] of data.draws.entries()) {
+      assert.ok(ears.every(c=>c.attack>=0 && c.attack<2400 && c.peak>.08 && c.peak<.8),
+        ArenaGame.WEAPONS[slot].name+' draw '+JSON.stringify(ears));
+    }
     for(const [slot,ears] of data.reports.entries()) {
       // Chromium's compressor has a 6 ms lookahead. Every cue still needs
       // to cross an audible threshold in under 12 ms at 48 kHz.

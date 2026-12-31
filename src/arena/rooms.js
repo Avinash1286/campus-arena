@@ -4,6 +4,7 @@
   const $=id=>document.getElementById(id);
   const hosted=document.documentElement.dataset.transport==='http';
   const sound=createArenaSound();
+  createArenaLoadout(sound);
   const play=createPlay(message=>transport?.send(message),()=>leave(),sound,()=>transport?.stats);
   const display=arenaDisplay(play.clear,()=>leave());
   let transport,room,state,preparing,graphics,retrySince,retryTimer,copyTimer;
@@ -21,12 +22,21 @@
   pendingMode.hidden=pendingMode.disabled=true;
   format.add(pendingMode);
   let preferredMode=ArenaRules.find(stored('mode')).key;
+  const brief={
+    solo:'Everyone competes. First to 5 eliminations wins.',
+    teams:'Two teams compete for 12 eliminations.',
+    posts:'Hold the three marked spots to earn points.',
+    shift:'Stay in the moving zone to earn points.',
+    collect:'Collect badges dropped by the other team.',
+    flags:'Steal the other team’s flag and bring it home.'
+  };
   function setFormat(key) {
     const mode=ArenaRules.find(key);
     format.value=key===null?'':mode.key;
     const description=key===null?'Join the room to see the game mode and objective.':
       mode.title+' · First to '+mode.goal+' '+mode.unit+'. '+mode.tip;
     $('modeGuide').textContent=description;
+    $('modeBrief').textContent=key===null?'Paste an invite link or type the room code.':brief[mode.key];
     format.title=description;
   }
   format.onchange=()=>{preferredMode=format.value;stored('mode',preferredMode);setFormat(preferredMode);};
@@ -62,6 +72,9 @@
     setFormat(join?null:preferredMode);
     $('enterLabel').textContent=join?'Join match':'Create room';
     $('modeLabel').textContent=join?'Back':'Join room';
+    $('hostHint').textContent=join?'Enter with code':'Invite your friends';
+    $('joinHint').textContent=join?'Create a room':"Use a friend's code";
+    $('entry').classList.toggle('joining',join);
     $('error').hidden=true;
   }
   function inviteFromURL() {
@@ -83,7 +96,7 @@
   }
   function busy(waiting) {
     format.disabled=waiting || !$('codeField').hidden;
-    for(const key of ['enter','changeMode','nick','joinCode','capacity','practice']) $(key).disabled=waiting;
+    for(const key of ['enter','changeMode','nick','joinCode','capacity','practice','hunt']) $(key).disabled=waiting;
     $('roam').disabled=waiting && !roaming;
     $('enterLabel').textContent=waiting && !roaming?'Connecting…':$('codeField').hidden?'Create room':'Join match';
   }
@@ -113,6 +126,7 @@
     play.dispose();display.leave();
     if (wasRoaming) setRoaming(false);
     document.body.classList.remove('inRoom');
+    document.body.classList.remove('hunting');
     $('home').hidden=false;
     $('lobby').hidden=true;
     $('quality').disabled=false;
@@ -151,7 +165,7 @@
     else {page(false);history.replaceState(null,'',location.pathname);}
   };
   $('nick').oninput=$('joinCode').oninput=()=>{$('error').hidden=true;};
-  function enter(practice) {
+  function enter(practice,hunt=false) {
     if (transport || roaming) return;
     const name=$('nick').value.trim(),code=codeOf($('joinCode').value);
     const create=$('codeField').hidden || practice;
@@ -161,11 +175,12 @@
     display.enter();sound.unlock();
     stored('nick',name);$('error').hidden=true;
     busy(true);graphics=null;
-    connect({type:'enter',version:ArenaWire.VERSION,create,name,code,capacity:+$('capacity').value,mode:preferredMode,
+    connect({type:'enter',version:ArenaWire.VERSION,create,name,code,capacity:+$('capacity').value,mode:preferredMode,...(hunt?{hunt:true}:{}),
       token:create?null:stored('seat:'+code)},practice);
   }
   $('entry').onsubmit=e=>{e.preventDefault();enter(false);};
   $('practice').onclick=()=>enter(true);
+  $('hunt').onclick=()=>enter(true,true);
   $('roam').onclick=async()=>{
     if (transport || room) return;
     if (roaming) return leave();
@@ -204,15 +219,16 @@
   function lobby(msg) {
     const me=msg.peers[room.id],finished=msg.phase==='end',m=msg.match;
     const mode=ArenaRules.find(msg.mode),teams=ArenaRules.team(mode.key);
-    const assigned=m?.players.map(p=>p?.team) || ArenaRules.assignment(msg.peers,mode.key);
+    const hunt=room.hunt;
+    const assigned=m?.players.map(p=>p?.team) || (hunt?msg.peers.map((_,i)=>i?1:0):ArenaRules.assignment(msg.peers,mode.key));
     const localTeam=teams?ArenaRules.TEAM_NAMES[assigned[room.id]]:'';
     const count=msg.peers.filter(Boolean).length;
     const waiting=msg.peers.some(p=>p && !p.connected);
     const title=finished ? m.winner===-1?'Draw':ArenaRules.won(m,room.id)?'Victory':'Match over' :
       room.practice ? 'Practice' : msg.capacity===2 ? 'Duel room' : 'Match room';
     $('lobby').classList.toggle('duel',!room.practice && msg.capacity===2);
-    $('lobbyTitle').textContent=title;
-    $('roomMode').textContent=(room.practice?'Offline':count+' / '+msg.capacity+' players')+'  ·  '+
+    $('lobbyTitle').textContent=hunt?(finished?(m.winner===0?'Campus cleared':'Hunt over'):'Campus Hunt'):title;
+    $('roomMode').textContent=hunt?'Solo  /  One life  /  '+(graphics || 'Loading'):(room.practice?'Offline':count+' / '+msg.capacity+' players')+'  ·  '+
       (teams?localTeam:msg.capacity===2?'Duel':mode.title)+'  ·  '+(graphics || 'Loading');
     const label=peer=>!peer?'Open':!peer.connected?'Offline':!peer.loaded?'Loading':peer.ready?'Ready':'Waiting';
     const ids=msg.peers.map((_,i)=>i).filter(i=>msg.peers[i]);
@@ -225,18 +241,20 @@
       slot.style.setProperty('--tone',(teams?ArenaRules.TEAM_COLORS[assigned[id]]:ARENA_COLORS[id]) || '#9ca');
       const voted=finished && !room.practice && peer?.ready;
       name.textContent=peer ? (voted?'✓ ':'')+peer.name+(id===room.id?' (you)':'') : 'Open seat';
-      name.title=name.textContent+(teams && peer?' · '+ArenaRules.TEAM_NAMES[assigned[id]]:'');
-      status.textContent=!peer?'':finished?result(m.players[id],mode):label(peer);
+      name.title=name.textContent+(teams && peer && !hunt?' · '+ArenaRules.TEAM_NAMES[assigned[id]]:'');
+      status.textContent=!peer?'':hunt && id!==room.id?(finished?(m.players[id].hp?'Survived':'Out'):'Bot'):finished?result(m.players[id],mode):label(peer);
       status.dataset.ready=finished?!!voted:!!peer?.ready;
     }
     $('loadout').disabled=!!me.ready;
     $('ready').disabled=!me.loaded;
-    $('ready').textContent=!me.loaded?'Loading map…':me.ready?'Cancel ready':finished?'Rematch':room.practice?'Start practice':'Ready up';
+    $('ready').textContent=!me.loaded?'Loading map…':hunt?(finished?'Hunt again':'Start hunt'):me.ready?'Cancel ready':finished?'Rematch':room.practice?'Start practice':'Ready up';
     const summary=finished && (m.winner===-1?'Draw':teams?
       ArenaRules.TEAM_NAMES[m.winner]+' wins '+m.teamScores[m.winner]+'–'+m.teamScores[1-m.winner]:
       msg.peers[m.winner]?.name+' wins with '+m.players[m.winner]?.score+' tags');
     const brief=(teams?localTeam+' team · ':'')+'First to '+mode.goal+' '+mode.unit+'. '+mode.tip;
-    const statusText=finished ? summary+'. '+(room.practice?'Play again to start a fresh round.':
+    const statusText=hunt ? (finished ? 'You defeated '+m.players.slice(1).filter(p=>!p.hp).length+' of 7 bots. '+(m.winner===0?'You survived the hunt!':'Try a new route or a different weapon.') :
+      'Defeat all 7 bots before they take you out. They search for you and follow sounds. No time limit or respawns.') :
+      finished ? summary+'. '+(room.practice?'Play again to start a fresh round.':
       msg.peers.filter(p=>p?.ready).length+' of '+count+' ready for a rematch.') :
       room.practice ? brief :
       count===1?'Copy the link and send it to friends. You can start with just two players.':
@@ -252,6 +270,11 @@
     $('ready').disabled=true;
     $('ready').textContent='Loading map…';
     document.body.classList.add('inRoom');
+    document.body.classList.toggle('hunting',!!room.hunt);
+    if (room.hunt) $('modeGuide').textContent='Campus Hunt · You have one life. Defeat all seven bots to win. They search the campus and investigate nearby movement and gunfire.';
+    $('leave').textContent=$('exit').textContent=$('rotateLeave').textContent=room.hunt?'Leave hunt':'Leave room';
+    $('botCountField').hidden=!!room.hunt;
+    $('huntCount').hidden=!room.hunt;
     $('quality').disabled=true;
     $('invite').hidden=!!room.practice;
     $('scope').hidden=true;
@@ -269,7 +292,7 @@
       $('scope').textContent=loopback?'This device only. Use npm run lan for Wi-Fi invites.':
         preview?'This preview is private to its owner.':'Connect both devices to the same network.';
     } else {
-      $('botCount').value='3';$('skill').value='1';
+      $('botCount').value=room.hunt?'7':'3';$('skill').value=room.hunt?'0':'1';
     }
     try {
       if (!graphics) {
@@ -295,7 +318,7 @@
       if (msg.type!=='state' || !room) return;
       // A welcome alone does not mean the server received our loaded command.
       if (msg.peers[room.id]?.loaded) retrySince=null;
-      if (format.value!==msg.mode) setFormat(msg.mode);
+      if (!room.hunt && format.value!==msg.mode) setFormat(msg.mode);
       const ended=msg.phase==='end' && state?.phase==='play';
       if (state && state.phase==='lobby' && msg.peers.filter(Boolean).length>state.peers.filter(Boolean).length) sound.play('chime',.23);
       state=msg;

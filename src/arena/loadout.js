@@ -2,7 +2,7 @@
 
 // A starter is a preference for the next ready vote. A live round still
 // owns the current magazine, cooldown and equip time of every weapon.
-(()=>{
+function createArenaLoadout(sound) {
   const $=id=>document.getElementById(id);
   const {WEAPONS,TICK_RATE}=ArenaGame;
   const open=$('loadout'),dialog=$('arsenal'),list=$('weaponList');
@@ -27,6 +27,7 @@
   });
   function preview(i) {
     chosen=i;
+    sound.drawWeapon(i);
     const gun=WEAPONS[i];
     for (const [n,option] of options.entries()) option.setAttribute('aria-pressed',String(i===n));
     $('weaponPreview').style.backgroundPosition=(i%2)*100+'% '+Math.floor(i/2)*50+'%';
@@ -38,6 +39,7 @@
     $('equip').textContent=+open.dataset.slot===i?'Equipped':'Equip '+gun.name;
   }
   open.onclick=()=>{
+    sound.unlock();
     preview(+open.dataset.slot);
     dialog.showModal();
     options[chosen].focus({preventScroll:true});
@@ -47,14 +49,16 @@
     const direction=({ArrowLeft:-1,ArrowUp:-1,ArrowRight:1,ArrowDown:1})[e.key];
     if (!direction && !WEAPONS[number]) return;
     e.preventDefault();
+    if(e.repeat && !direction)return;
     preview(direction ? (chosen+direction+options.length)%options.length : number);
     options[chosen].focus({preventScroll:true});
   };
   dialog.onclick=e=>{if (e.target===dialog) dialog.close();};
   $('arsenalClose').onclick=()=>dialog.close();
   $('equip').onclick=()=>{
+    if (+open.dataset.slot!==chosen) sound.play('click',.15,1.24);
     selected(chosen);
     try {localStorage.setItem('arena-loadout',String(chosen));} catch {}
     dialog.close();
   };
-})();
+}

@@ -141,7 +141,7 @@ test('Practice ignores late map completion after leaving and reports failed map 
   for(const cancel of [false,true]) {
     let finish,lost=0,states=0;
     const fetch=(path,options)=>{
-      assert.equal(path,'world.json?v=3');
+      assert.equal(path,'world.json?v=4');
       assert.equal(options.cache,'no-cache');
       return new Promise(resolve=>{finish=resolve;});
     };
@@ -226,6 +226,26 @@ test('a bot chooses a shorter walk around cover instead of getting stuck chasing
   sim.channel.close();
 });
 
+test('a strafing bot eases its turn and crosses its preferred range without a hard reversal',async()=>{
+  const map={radius:2.5,eye:10,places:[{name:'Basketball court',anchor:[0,0,0]}],
+    boxes:[],discs:[],floors:[]};
+  for(const skill of [0,1,2])for(const gap of [31.8,32.2]) {
+    const sim=await practice('solo',1,skill,map);
+    const [player,bot]=sim.match.peek();
+    Object.assign(player,{x:0,z:-gap,y:10.7});
+    Object.assign(bot,{x:0,z:0,y:10.7,yaw:0});
+    const first=sim.advance(1).players[1],second=sim.advance(1).players[1];
+    // Initial sight adjustments should continue into the next tick and
+    // decelerate as the bot settles on a stationary target.
+    const turn=Math.abs(first.yaw),follow=Math.abs(second.yaw-first.yaw);
+    assert.ok(follow>turn*.25 && follow<turn);
+    const forward=first.vx*Math.sin(first.yaw)-first.vz*Math.cos(first.yaw);
+    assert.equal(Math.sign(forward),Math.sign(gap-32));
+    assert.ok(Math.abs(forward)<.05*Math.hypot(first.vx,first.vz),'mostly lateral near preferred range');
+    sim.channel.close();
+  }
+});
+
 for(const {key,title} of game.rules.MODES) for(const bots of [1,7]) {
   test(title+' with '+bots+' practice bot(s) moves and scores through the real rules',async()=>{
     const sim=await practice(key,bots);
@@ -265,10 +285,51 @@ test('a moving zone beyond a long low wall is reachable without a visible enemy'
   sim.channel.close();
 });
 
+test('a lone practice bot searches around a solid wall for a player waiting in cover',async()=>{
+  const map={radius:2.5,eye:10,places:[{name:'Basketball court',anchor:[0,0,0]}],
+    boxes:[[0,0,1,41,1,0,40]],discs:[],floors:[]};
+  const sim=await practice('solo',1,1,map);
+  const [player,bot]=sim.match.peek();
+  Object.assign(player,{x:14,z:0,y:10.7});
+  Object.assign(bot,{x:-14,z:0,y:10.7});
+  const early=sim.advance(hz).players[1];
+  assert.equal(early.shots,0);
+  assert.ok(Math.abs(early.z)>20,'move toward the end of the wall');
+  for(let second=1;second<15 && !sim.state.match.players[1].score;second++)sim.advance(hz);
+  assert.equal(sim.state.match.players[1].score,1);
+  sim.channel.close();
+});
+
+test('a bot investigates the last sighting without tracking silent movement behind a wall',async()=>{
+  const map={radius:2.5,eye:10,places:[{name:'Basketball court',anchor:[0,0,0]}],
+    boxes:[[0,0,1,110,1,0,40]],discs:[],floors:[]};
+  async function search(z) {
+    const sim=await practice('solo',1,1,map);
+    const [player,bot]=sim.match.peek();
+    Object.assign(player,{x:-12,z:30,y:10.7});
+    Object.assign(bot,{x:-12,z:-35,y:10.7});
+    sim.advance(1);
+    // Move the player out of view between two planning turns. No movement
+    // or shooting commands are sent, so neither position gives an audio cue.
+    Object.assign(sim.match.peek()[0],{x:12,z});
+    const track=[];
+    for(let i=0;i<4;i++)track.push(sim.advance(hz/2).players[1]);
+    assert.ok(track[2].z>8,'search in the direction of the last sighting');
+    assert.equal(track.at(-1).shots,0);
+    sim.channel.close();
+    return track;
+  }
+  assert.deepEqual(await search(-40),await search(40));
+});
+
 test('Casual permits a longer opening than Normal and Pro, and respects respawn shields',async()=>{
+  // Compare reaction times on a shared clear lane. Campus openings require
+  // a search first, and the time to round a wall can exceed the skill delay.
+  const map={radius:2.5,eye:10,places:[{name:'Basketball court',anchor:[0,0,0]}],
+    boxes:[],discs:[],floors:[]};
   const first=[];
   for(const skill of [0,1,2]) {
-    const sim=await practice('solo',1,skill);
+    const sim=await practice('solo',1,skill,map);
     while(!sim.state.match.players[1].shots && sim.state.match.tick<6*hz)sim.advance(1);
     first.push(sim.state.match.tick);
     assert.ok(sim.state.match.players[1].shots);

@@ -26,8 +26,10 @@ test('campus shots and camera sweeps land on the lawn, terrace, paved path and s
 
 test('the shoulder camera clears rendered overhangs and trunks without altering movement or shot geometry',()=>{
   const geometry={...campus,cameraGrid:null},walker=makeWalker(campus);
-  for(const [mode,seed,slot] of [['teams',147,0],['posts',90,1],['posts',74,5],['posts',107,3]]) {
-    const p=createDuel(campus,null,[0,1,2,3,4,5,6,7],mode,[],seed).peek()[slot];
+  // Anchor the camera sweeps to the scenery itself. The first pair crosses
+  // ground-level trunks and the second pair crosses elevated geometry.
+  for(const [x,z,yaw] of [[1065,176,0],[605,336,Math.PI],[881,220,Math.PI/2],[1249,428,-Math.PI/2]]) {
+    const p={x,y:walker.floor([x,z])+campus.eye,z,yaw,pitch:0};
     const view=camera(walker,campus,p,true),unclipped=camera(walker,geometry,p,true);
     assert.ok(view.distance>6 && view.distance<unclipped.distance-1);
     const dir=[(view.x-p.x)/view.distance,(view.y-p.y)/view.distance,(view.z-p.z)/view.distance];

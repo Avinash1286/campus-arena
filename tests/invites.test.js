@@ -16,7 +16,7 @@ function invite(overrides={}) {
     location:new URL('http://127.0.0.1/#join=ABCDEFGH'),history:{replaceState:noop},
     sessionStorage:{getItem:key=>key==='mode'?'collect':null,setItem:noop,removeItem:noop},
     ArenaRules,ArenaWire:require('../src/arena/wire.js'),ArenaNetwork:{socket:()=>channel},practiceChannel:()=>channel,
-    arenaDisplay:()=>({enter:noop,leave:noop}),createArenaSound:()=>({unlock:noop}),
+    arenaDisplay:()=>({enter:noop,leave:noop}),createArenaSound:()=>({unlock:noop}),createArenaLoadout:noop,
     createPlay:()=>({init:()=>'Lite',update:noop,dispose:noop,hide:noop}),
     ...overrides
   });

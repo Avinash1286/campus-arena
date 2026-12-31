@@ -25,8 +25,8 @@ async function fingers(page) {
     await send('touchStart',[...held.values()]);
     return point;
   }
-  async function move(point,dx) {
-    point.x+=dx;
+  async function move(point,dx,dy=0) {
+    point.x+=dx;point.y+=dy;
     await send('touchMove',[...held.values()]);
   }
   async function up(point) {
@@ -96,7 +96,7 @@ test('moving thumbs can scope, track, fire, switch and use team controls indepen
   await page.tap('#ready');
   await page.locator('#game[data-phase=play]').waitFor();
 
-  await down('#pad',-28);
+  const pad=await down('#pad',-28);
   await tap('#aim');
   assert.equal(await page.getAttribute('#aim','aria-pressed'),'true');
   await page.waitForFunction(()=>+document.querySelector('#scopeMask').style.opacity>.95);
@@ -109,10 +109,30 @@ test('moving thumbs can scope, track, fire, switch and use team controls indepen
   await move(look,36);
   const tracked=await next(m=>turned(m,following));
   await up(look);
-  // With the looking finger lifted, dragging Fire must still steer.
+  // A dedicated look contact takes priority, even as Fire drifts. A fourth
+  // finger can jump while the stick is steering diagonally.
   const firing=await down('#fire');
   await move(firing,-38);
-  await next(m=>turned(tracked,m));
+  const aimed=await next(m=>turned(tracked,m));
+  const tracking=await down({x:312,y:176});
+  await move(tracking,45);
+  const sight=await next(m=>m.forward>.8 && m.aim && turned(m,aimed));
+  await move(firing,-64);
+  await move(pad,16);
+  const diagonal=await next(m=>m.forward>.8 && m.right>.35 && m.aim);
+  const sameAim=(a,b)=>Math.abs(Math.atan2(Math.sin(a.yaw-b.yaw),Math.cos(a.yaw-b.yaw)))<.001;
+  assert.ok(sameAim(diagonal,sight),'Fire drift and stick movement must not steer a held look');
+  const jump=m=>m.jump || m.pulses?.some(p=>p[1]&2);
+  const jumping=next(m=>m.forward>.8 && m.right>.35 && m.aim && jump(m));
+  await tap('#jump');
+  assert.ok(sameAim(await jumping,sight));
+  await move(pad,-16);
+  await next(m=>m.forward>.8 && Math.abs(m.right)<.02 && m.aim);
+  // Continue steering with the very same Fire finger. Its previous drift
+  // was leftward, so using the old grab point would turn the wrong way.
+  await up(tracking);
+  await move(firing,40);
+  await next(m=>m.forward>.8 && m.aim && turned(m,sight));
   await up(firing);
   await page.waitForFunction(()=>+document.querySelector('#mag').textContent<8);
   await tap('#ammo');
@@ -121,12 +141,13 @@ test('moving thumbs can scope, track, fire, switch and use team controls indepen
   await tap('#view');
   await next(m=>m.forward>.8 && m.duck && m.third);
   await tap('#duck');
+  const beforeJump=inputs.length;
   await tap('#jump');
   await tap('#ping');
   await tap('#toss');
   await page.locator('#toss[aria-disabled=true]').waitFor();
   await next(m=>m.forward>.8 && !m.duck);
-  assert.ok(inputs.some(m=>m.jump || m.pulses?.some(p=>p[1]&2)));
+  assert.ok(inputs.slice(beforeJump).some(jump));
   assert.deepEqual(actions,['pingMark','throw']);
 
   await tap('#nextGun');
@@ -144,15 +165,32 @@ test('moving thumbs can scope, track, fire, switch and use team controls indepen
 
   // Opening the menu cancels a pending button and stops movement. Lifting
   // the old fingers cannot click through the overlay or reactivate aim.
+  const oldLook=await down({x:312,y:176}),oldFire=await down('#fire');
   const pending=await down('#aim');
   await tap('#menu');
   await page.locator('#overlay').waitFor();
   await up(pending);
-  await cancel();
+  await up(oldLook);
+  await up(oldFire);
+  await up(pad);
+  assert.ok(await page.isVisible('#overlay'));
   await page.tap('#resume');
-  await next(m=>!m.forward && !m.aim && !m.fire);
+  const resumed=await next(m=>!m.forward && !m.right && !m.aim && !m.fire);
+  // Cancel an active stick, look, trigger and pending HUD tap together.
+  // Watch past the weapon cooldown to catch a stuck automatic trigger.
+  await down('#pad',-28);
+  const drag=await down({x:312,y:176});
+  await down('#fire');
   await down('#aim');
+  await move(drag,55);
+  await next(m=>m.forward>.8 && turned(m,resumed));
   await cancel();
+  const stopped=await next(m=>!m.forward && !m.right && !m.fire && !m.aim);
+  await next(m=>m.seq>=stopped.seq+15);
+  for(const m of inputs.filter(m=>m.seq>stopped.seq)) {
+    assert.ok(!m.forward && !m.right && !m.fire && !m.aim && sameAim(m,stopped));
+    assert.ok(!m.pulses?.some(p=>p[0]>stopped.seq && (p[1]&1)));
+  }
   const slideOff=await down('#aim');
   await move(slideOff,-96);
   await up(slideOff);
@@ -163,6 +201,27 @@ test('moving thumbs can scope, track, fire, switch and use team controls indepen
   assert.equal(await page.getAttribute('#aim','aria-pressed'),'true');
   await page.tap('#aim');
   assert.equal(await page.getAttribute('#aim','aria-pressed'),'false');
+  // Just two thumbs. The path from Aim to Fire should preserve the
+  // crosshair until the thumb actually starts tracking on the trigger.
+  const slowPhone=await page.context().newCDPSession(page);
+  await slowPhone.send('Emulation.setCPUThrottlingRate',{rate:4});
+  const left=await down('#pad',-28);
+  const before=await next(m=>m.forward>.8 && !m.aim && !m.fire);
+  const right=await down('#aim');
+  assert.ok(sameAim(before,await next(m=>m.forward>.8 && m.aim && !m.fire)));
+  const fireBox=await page.locator('#fire').boundingBox();
+  const dx=fireBox.x+fireBox.width/2-right.x,dy=fireBox.y+fireBox.height/2-right.y;
+  const fired=next(m=>m.forward>.8 && m.aim && m.fire);
+  await move(right,dx,dy);
+  assert.ok(sameAim(before,await fired));
+  await move(right,-48);
+  await next(m=>m.forward>.8 && m.fire && m.aim && turned(before,m));
+  await up(right);
+  await next(m=>m.forward>.8 && !m.fire && !m.aim);
+  assert.equal(await page.getAttribute('#aim','aria-pressed'),'false');
+  await up(left);
+  await next(m=>!m.forward && !m.right && !m.fire && !m.aim);
+  await slowPhone.send('Emulation.setCPUThrottlingRate',{rate:1});
   await page.tap('#menu');
   await page.tap('#exit');
   await page.locator('#home').waitFor();

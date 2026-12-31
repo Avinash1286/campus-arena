@@ -4,7 +4,7 @@
 // across matches, while the ambience, reflections and voices belong to a map.
 function createArenaSound() {
   let context,master,bank,cues,promise,ambience,listener,world,walker,muted=false;
-  let echo,nextProbe=0,magazine=[];
+  let echo,nextProbe=0,magazine=[],lastDraw,latch;
   const reflections=[],voices=new Set();
   const nextReport=new Float64Array(9);
   const SPEED_OF_SOUND=343/ArenaMotion.METERS_PER_UNIT;
@@ -21,6 +21,16 @@ function createArenaSound() {
     {lead:.009,level:.73,hold:.046,tail:.49,send:.58} // Bison
   ];
   const leadIn={vest:.029,stone:.011,impact:.007};
+  // Select a short mechanical gesture from the recorded handling cues.
+  // Keep the initial contact and latch, without the rest of the reload.
+  const draws=[
+    {name:'equip',    lead:.036, span:.22, rate:1.01, level:.45}, // Kestrel
+    {name:'smallDraw',lead:.056, span:.24, rate:1.25, level:.36}, // Swift
+    {name:'rack',     lead:.057, span:.26, rate:.98,  level:.51}, // Breaker
+    {name:'bolt',     lead:.399, span:.59, rate:1.5,  level:.47}, // Lynx
+    {name:'smallDraw',lead:.055, span:.25, rate:.88,  level:.35}, // Finch
+    {name:'belt',     lead:1.02, span:.32, rate:.91,  level:.37}  // Bison
+  ];
   let volume=100;
   try {
     muted=localStorage.getItem('arena-quiet')==='1';
@@ -112,7 +122,7 @@ function createArenaSound() {
   }
   function clear(keepResult=false) {
     nextReport.fill(0);
-    magazine=[];
+    magazine=[];lastDraw=null;
     for (const v of voices) {
       // rooms.js starts the result cue immediately before hiding the game.
       if (keepResult && (v.name==='win' || v.name==='loss')) continue;
@@ -182,6 +192,7 @@ function createArenaSound() {
 
   function release(v) {
     voices.delete(v);
+    if (v.src===lastDraw) lastDraw=null;
     v.src.onended=null;
     for (const node of v.nodes) node.disconnect();
   }
@@ -206,8 +217,9 @@ function createArenaSound() {
     stop(victim);
     return true;
   }
-  function play(name,level=1,rate=1,at=null,reflection=0,delay=0,report=null) {
-    if (!bank || paused() || !cues[name] || muted || document.hidden || (at && !listener)) return;
+  function play(name,level=1,rate=1,at=null,reflection=0,delay=0,shape=null) {
+    if (!context || muted || document.hidden || (at && !listener)) return;
+    if (!shape?.buffer && (!bank || paused() || !cues[name])) return;
     const now=context.currentTime;
     let x,z,dist,blocked;
     if (at) {
@@ -219,12 +231,14 @@ function createArenaSound() {
       delay+=Math.min(dist/SPEED_OF_SOUND,.26);
     }
     if (!reserve(!!at,level,now)) return;
-    const [start,length]=cues[name],src=context.createBufferSource();
-    const skip=report?.lead ?? leadIn[name] ?? 0;
-    src.buffer=bank;src.playbackRate.value=rate;
+    const [start,length]=shape?.buffer ? [0,shape.buffer.duration] : cues[name],src=context.createBufferSource();
+    const skip=shape?.lead ?? leadIn[name] ?? 0;
+    const span=Math.min(length-skip,shape?.span ?? length),duration=span/rate;
+    src.buffer=shape?.buffer || bank;src.playbackRate.value=rate;
     const gain=context.createGain(),nodes=[src,gain];
     gain.gain.value=level;
-    if(report)gain.gain.setTargetAtTime(level*report.tail,now+delay+report.hold/rate,.017);
+    if(shape?.hold)gain.gain.setTargetAtTime(level*shape.tail,now+delay+shape.hold/rate,.017);
+    if(shape?.span)gain.gain.setTargetAtTime(0,now+delay+duration-.018,.003);
     const node=at?spatialize(src,nodes,x,z,dist,blocked):src;
     node.connect(gain).connect(master);
     if (reflection>0 && echo) {
@@ -233,12 +247,43 @@ function createArenaSound() {
       gain.connect(send).connect(echo);
       nodes.push(send);
     }
-    const duration=(length-skip)/rate;
     const voice={src,nodes,name,level,positional:!!at,end:now+delay+duration,duration};
     voices.add(voice);
     src.onended=()=>release(voice);
-    src.start(now+delay,start+skip,length-skip);
+    src.start(now+delay,start+skip,span);
     return src;
+  }
+  // A first loadout click can precede both the audio context resuming and
+  // the MP3 download. Emit a short two-part metal catch immediately through
+  // the same mixer. No queued previews can spill into the next selection.
+  function initialLatch() {
+    if (latch) return latch;
+    const rate=context.sampleRate;
+    latch=context.createBuffer(1,Math.ceil(rate*.11),rate);
+    const pcm=latch.getChannelData(0);
+    for(const [at,level] of [[0,.6],[.046,.96]]) {
+      const offset=Math.round(at*rate);
+      for(let i=offset;i<pcm.length;i++) {
+        const t=(i-offset)/rate;
+        const metal=Math.sin(10960*t)+.48*Math.sin(21471*t);
+        pcm[i]+=level*(.47*(Math.random()*2-1)*Math.exp(-355*t)+.24*metal*Math.exp(-132*t));
+      }
+    }
+    return latch;
+  }
+  function drawWeapon(slot,pos=null) {
+    const cue=draws[slot];
+    if (!cue || muted || document.hidden || !context || context.state==='closed' || (world && paused())) return;
+    if (!pos && lastDraw) {
+      for(const voice of voices) if(voice.src===lastDraw) stop(voice);
+      lastDraw=null;
+    }
+    if (!pos && (!bank || paused())) {
+      lastDraw=play('latch',.45,cue.rate,null,0,0,{buffer:initialLatch()});
+      return;
+    }
+    const src=play(cue.name,cue.level*(pos ? .65 : 1),cue.rate,pos,.12,0,cue);
+    if(!pos)lastDraw=src;
   }
   function cancelMagazine() {
     for (const v of voices) if (magazine.includes(v.src)) stop(v);
@@ -273,7 +318,7 @@ function createArenaSound() {
     if (!muted) play('click',.25);
   }
   document.addEventListener('visibilitychange',()=>{if (context) sync();});
-  return {unlock,play,toggle,setVolume,get volume(){return volume;},magazineChange,cancelMagazine,get muted(){return muted;},
+  return {unlock,play,drawWeapon,toggle,setVolume,get volume(){return volume;},magazineChange,cancelMagazine,get muted(){return muted;},
     setWorld(map,w){clear(!map);world=map;walker=w;listener=null;startAir();},
     listen,
     shot(slot,pos,source=pos ? -1 : 8) {

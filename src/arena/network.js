@@ -27,8 +27,11 @@ const ArenaNetwork=(()=>{
     const channel={
       get stats(){return clock.stats;},
       open(enter) {
-        const url=new URL('/ws',location.href);
-        url.protocol=location.protocol==='https:'?'wss:':'ws:';
+        // Only the split deployment sets this value, together with its CSP.
+        // Local servers and the headless load harness keep their own origin.
+        const endpoint=globalThis.document?.documentElement?.dataset?.socket;
+        const url=new URL(endpoint || '/ws',location.href);
+        if (!endpoint) url.protocol=location.protocol==='https:'?'wss:':'ws:';
         ws=new WebSocket(url);
         timeout=setTimeout(()=>channel.lost(),10000);
         ws.onopen=()=>{

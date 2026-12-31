@@ -84,15 +84,35 @@ const ArenaGame = (() => {
     return true;
   }
 
-  function closest(world,origin,dir,targets,exclude,reach=MAX_TRAVEL,team=-1) {
+  function closest(world,origin,dir,targets,exclude,reach=MAX_TRAVEL,team=-1,previous=null,ticksPerUnit=0) {
     let distance=reach, id=-1,critical=false;
+    // Most short flight segments are nowhere near another player. Reject
+    // only when the whole stride is outside the expanded segment bounds.
+    const radius=Math.max(.887,world.radius*.74);
+    const dx=dir[0]*reach,dz=dir[2]*reach;
+    const x0=origin.x+Math.min(0,dx)-radius,x1=origin.x+Math.max(0,dx)+radius;
+    const z0=origin.z+Math.min(0,dz)-radius,z1=origin.z+Math.max(0,dz)+radius;
     for (let j=0;j<targets.length;j++) {
       const t=targets[j];
       if (j===exclude || !t || (team>=0 && t.team===team) || t.away || t.respawn || t.protection || t.hp===0) continue;
-      // The upper volume follows the eyes while crouching. The wider volume
-      // stops at the shoulders, leaving empty space on both sides of the head.
-      const body=intersect(origin,dir,[t.x,t.z,world.radius*.74],t.y-.71,feet(t,world));
-      const head=intersect(origin,dir,[t.x,t.z,.887],t.y+.948,t.y-.71);
+      // Sweep a travelling round in the player's frame. The relative ray
+      // stays unnormalized so its parameter is still world travel distance.
+      const start=previous?.[j];
+      const p=start && !start.protection && !start.respawn && !start.away ? start : t;
+      if ((p.x<x0 && t.x<x0) || (p.x>x1 && t.x>x1) ||
+          (p.z<z0 && t.z<z0) || (p.z>z1 && t.z>z1)) continue;
+      const ray=p===t ? dir : [dir[0]-(t.x-p.x)*ticksPerUnit,
+        dir[1]-(t.y-p.y)*ticksPerUnit,dir[2]-(t.z-p.z)*ticksPerUnit];
+      const torso=[p.x,p.z,world.radius*.74],base=feet(p,world);
+      // While crouching the shoulders move independently of the feet.
+      // A body hit must enter both the upper and lower capped volumes.
+      let body;
+      if(p.crouch!==t.crouch) {
+        const low=[ray[0],dir[1]-(feet(t,world)-base)*ticksPerUnit,ray[2]];
+        body=Math.max(intersect(origin,ray,torso,p.y-.71,-Infinity),
+          intersect(origin,low,torso,Infinity,base));
+      } else body=intersect(origin,ray,torso,p.y-.71,base);
+      const head=intersect(origin,ray,[p.x,p.z,.887],p.y+.948,p.y-.71);
       const near=Math.min(body,head);
       if (near<distance) {id=j;distance=near;critical=head<body;}
     }
@@ -206,19 +226,86 @@ const ArenaGame = (() => {
     return Math.round(132*clamp((FRAG_REACH-dist)/(FRAG_REACH-4),0,1)*visible/3);
   }
 
-  function createDuel(world,saved=null,roster=[0,1],format='solo',starters=[],seed=0) {
-    const mode=rules.find(saved?.mode??format).key;
+  // Hunt covers the entire connected campus instead of one objective area.
+  // Sample a different set of validated walkable cells on each run. Greedy
+  // spacing keeps patrols apart without always choosing the same four corners.
+  function huntArea(map,world,seed) {
+    const {pads,walker,spawns:{base,plan}}=map;
+    if(!plan || plan.sites.length<MAX_PLAYERS)return null;
+    let state=seed>>>0;
+    const random=()=>((state=(Math.imul(state,1664525)+1013904223)>>>0)/4294967296);
+    const focus={x:plan.x0+plan.width*plan.step/2,z:plan.z0+plan.height*plan.step/2};
+    const pool=[],size=Math.min(320,plan.sites.length);
+    for(let i=0;i<size;i++) {
+      const pad=base+Math.floor((i+random())*plan.sites.length/size);
+      const [x,z]=pads[pad];
+      pool.push({x,z,pad,gap:Infinity});
+    }
+    const starts=[],supplies=[];
+    function take(q) {
+      for(const other of pool) {
+        other.gap=Math.min(other.gap,(q.x-other.x)**2+(q.z-other.z)**2);
+      }
+    }
+    function sees(observer,t) {
+      const {p}=observer;
+      function visible(from) {
+        return spawning.exposed(walker,world,from,t.x,t.y,t.z,false) ||
+          spawning.exposed(walker,world,from,t.x,t.y,t.z,true);
+      }
+      if(visible(p))return true;
+      // Check the crown and shoulders from the raised camera too. A
+      // head can otherwise clear a hedge even when both eyes are hidden.
+      const view=observer.view??=camera(walker,world,p,true);
+      return view.distance>.1 && visible(view);
+    }
+    let player;
+    for(let i=0;i<MAX_PLAYERS;i++) {
+      for(const q of pool)q.rank=Math.min(260**2,q.gap)*(.8+.2*random());
+      pool.sort((a,b)=>b.rank-a.rank);
+      const pick=pool.find(q=>{
+        if(q.gap<80**2 || q.exposed)return false;
+        q.y=walker.floor([q.x,q.z])+world.eye;
+        q.pitch=0;
+        q.yaw=spawning.exitYaw(map,q,focus);
+        if(!player)return true;
+        q.exposed=sees(player,q) || sees({p:q},player.p);
+        return !q.exposed;
+      });
+      // A custom tiny map may have no cover. Keep its normal formation.
+      if(!pick)return null;
+      if(!player)player={p:pick};
+      starts.push(pick.pad);
+      take(pick);
+    }
+    // Scatter recharge sites between patrols on the same reachable grid.
+    for(let id=0;id<MAX_PLAYERS;id++) {
+      const q=pool.reduce((a,b)=>a.gap>b.gap?a:b);
+      if(q.gap<16**2)break;
+      const {x,z}=q;
+      supplies.push({id,x,z,y:walker.floor([x,z]),kind:id%2?'ammo':'shield'});
+      take(q);
+    }
+    return {...focus,starts,supplies,goals:[]};
+  }
+
+  function createDuel(world,saved=null,roster=[0,1],format='solo',starters=[],seed=0,options={}) {
+    // Only the local practice channel opts into this variation. Room inputs
+    // cannot change the match rules or assign themselves to a specific team.
+    const hunt=saved?.hunt===true || options.hunt===true;
+    const mode=hunt ? 'teams' : rules.find(saved?.mode??format).key;
     const teams=rules.team(mode);
     const map=layout(world),{walker,cx,cz,pads}=map;
     seed=saved?.seed ?? seed;
-    const area=spawning.roundArea(map,mode,seed,saved);
+    if(hunt)roster=Array.from({length:MAX_PLAYERS},(_,id)=>id);
+    const area=hunt ? huntArea(map,world,seed) : spawning.roundArea(map,mode,seed,saved);
     const cases=area?.supplies??map.supplies;
     const pad=saved ? saved.pad.slice() : spawning.opening(map,roster,teams,seed,area);
     // Count opening seats too, so early respawns avoid every starting spot.
     const recent=saved?.recent?.slice() ?? (!saved && area ? roster.map(i=>[pad[i],0,i]) : []);
     function spawn(i,old) {
       const [x,z]=pads[pad[i]];
-      const team=teams ? old?.team ?? (roster.indexOf(i)%2) : -1;
+      const team=hunt ? (i===0?0:1) : teams ? old?.team ?? (roster.indexOf(i)%2) : -1;
       return {team,points:old?.points || 0,x,z,y:walker.floor([x,z])+world.eye,
         yaw:Math.atan2((area?.x??cx)-x,z-(area?.z??cz)),pitch:0,
         vx:0,vz:0,vy:0,grounded:true,grace:5,crouch:0,sprint:false,jumpHeld:false,slide:0,duckHeld:false,
@@ -228,17 +315,17 @@ const ArenaGame = (() => {
     }
     const players=saved ? saved.players.map(p=>p && {grenades:1,...p,mags:[...p.mags]}) :
       pad.map((_,i)=>roster.includes(i) ? spawn(i) : null);
-    if(!saved && teams && !area) {
+    if(!saved && area) {
+      // Face an open route into the area. A start should never aim for
+      // an opponent, even when there are only two players in the match.
+      for(const i of roster)players[i].yaw=spawning.exitYaw(map,players[i],area);
+    } else if(!saved && teams) {
       for (const p of players) if(p) p.yaw=p.team===0 ? 0 : Math.PI;
     } else if(!saved && roster.length===2) {
       for (const id of roster) {
         const p=players[id],other=players[roster[0]===id?roster[1]:roster[0]];
         p.yaw=Math.atan2(other.x-p.x,p.z-other.z);
       }
-    } else if(!saved && area) {
-      // The lead pair have a clear duel lane. Extra seats may be around
-      // a corner from the action, so face a usable route into the fight.
-      for(const id of roster.slice(2))players[id].yaw=spawning.exitYaw(map,players[id],area);
     }
     const goals=rules.objectives(mode,players,map,saved,TICK_RATE,area);
     let tick=saved?.tick || 0, winner=saved?.winner ?? null, eventId=saved?.eventId || 0;
@@ -348,25 +435,31 @@ const ArenaGame = (() => {
       if(recent.length>32)recent.shift();
       players[i]=spawn(i,old);
     }
-    function faceRival(i) {
+    function faceExit(i) {
       const me=players[i];
+      if (area) {
+        me.yaw=spawning.exitYaw(map,me,area);
+        return;
+      }
+      // Retain the original court behavior for maps without a route grid.
       let close=Infinity,rival;
       for (const other of players) if (other && other!==me && (!teams || other.team!==me.team) && !other.respawn && !other.away) {
         const dist=Math.hypot(me.x-other.x,me.z-other.z);
         if (dist<close) {close=dist;rival=other;}
       }
-      // A trade can return one player a few ticks earlier than every
-      // opponent. Face the route to the active area until a rival is up.
-      if(rival || area)me.yaw=spawning.exitYaw(map,me,rival || area);
+      if(rival)me.yaw=spawning.exitYaw(map,me,rival);
     }
     function step(inputs=[]) {
       if (winner!==null) return;
       tick++;
+      // stepMove replaces each active player. Keep the old poses until
+      // rounds already in flight have traversed this tick.
+      const before=flights.length ? players.slice() : null;
       const fired=[],returning=[];
       for (let i=0;i<players.length;i++) {
         const p=players[i];
         if (!p || p.away) continue;
-        if (p.respawn) { if (--p.respawn===0) returning.push(i); continue; }
+        if (p.respawn) { if (!hunt && --p.respawn===0) returning.push(i); continue; }
         const moved=players[i]=stepMove(walker,world,p,inputs[i]);
         if (stepWeapon(moved,inputs[i])) fired.push(i);
       }
@@ -374,8 +467,12 @@ const ArenaGame = (() => {
       // against the other players due to return on this same simulation tick.
       if(returning.length) {
         const sightLines=new Map(),danger=unsafeSpots();
-        for (const i of returning) revive(i,sightLines,danger);
-        for (const i of returning) faceRival(i);
+        for (const i of returning) {
+          revive(i,sightLines,danger);
+          // Later seats must test the actual camera angle of this player.
+          if(area)faceExit(i);
+        }
+        if(!area)for(const i of returning)faceExit(i);
       }
       motion.resolveContacts(walker,world,players);
       // Round travel is finite. Integrate gravity in plan units and sweep
@@ -396,6 +493,11 @@ const ArenaGame = (() => {
         }
       }
       const hits=[],airborne=[],seenPoses=new Map(),grouped=new Map();
+      function poses(lag) {
+        if (!lag) return players;
+        if (!seenPoses.has(lag)) seenPoses.set(lag,targetsAt(tick-lag));
+        return seenPoses.get(lag);
+      }
       for (const r of flights) {
         if (!players[r.by]) continue;
         const gun=WEAPONS[r.gun];
@@ -403,8 +505,11 @@ const ArenaGame = (() => {
         const length=Math.hypot(...velocity);
         const travel=Math.min(length/TICK_RATE,MAX_TRAVEL-r.dist);
         const ray=velocity.map(v=>v/length);
-        if (!seenPoses.has(r.lag)) seenPoses.set(r.lag,targetsAt(tick-r.lag));
-        const contact=closest(world,r,ray,seenPoses.get(r.lag),r.by,travel,players[r.by].team);
+        // New shots originate after movement. Only older rounds span two
+        // poses, both on the same lag-compensated timeline.
+        const previous=r.dist>0 ? r.lag ? poses(r.lag+1) : before : null;
+        const contact=closest(world,r,ray,poses(r.lag),r.by,travel,players[r.by].team,
+          previous,TICK_RATE/length);
         r.dist+=contact.distance;
         if (contact.id<0 && contact.distance>=travel) {
           r.x=contact.point.x;r.y=contact.point.y;r.z=contact.point.z;
@@ -468,7 +573,10 @@ const ArenaGame = (() => {
       pickups();
       goals.resolve(tick);
       savePose();
-      winner=goals.result(tick>=ROUND);
+      // A simultaneous last exchange still requires the hunter to survive.
+      // Team score and the usual three-minute clock cannot end the hunt.
+      if(hunt)winner=!players[0].hp ? 1 : players.some(p=>p.team===1 && p.hp>0) ? null : 0;
+      else winner=goals.result(tick>=ROUND);
     }
     function setAway(id,value) {
       const p=players[id];
@@ -482,14 +590,14 @@ const ArenaGame = (() => {
       players[id]=null;grenades=grenades.filter(g=>g.by!==id);flights=flights.filter(r=>r.by!==id);
     }
     function snapshot() {
-      return {tick,ticksLeft:ROUND-tick,winner,...(area && {area:area.index}),...goals.snapshot(),
+      return {tick,ticksLeft:hunt?null:ROUND-tick,winner,...(hunt ? {hunt,huntSupplies:cases} : area && {area:area.index}),...goals.snapshot(),
         grenades:grenades.map(g=>({...g})),blasts:blasts.slice(),
         players:players.map(p=>p && {...p,mags:[...p.mags]}),supplies:supplies.slice(),events:events.slice(),feed:feed.slice()};
     }
     return {step,throwFrom,snapshot,setAway,drop,markers:goals.markers,status:()=>({tick,winner}),peek:()=>players,
       checkpoint:()=>({...snapshot(),seed,recent:recent.slice(),pad:pad.slice(),history:history.slice(),flights:flights.map(r=>({...r})),eventId})};
   }
-  return {WORLD_FILE:'world.json?v=3',createDuel,layout,stepGrenade,surfaceNormal,FRAG_FUSE,FRAG_REACH,closest,sight,shotRay,stepWeapon,freshArms,seedFor:spawning.seedFor,
+  return {WORLD_FILE:'world.json?v=4',createDuel,layout,stepGrenade,surfaceNormal,FRAG_FUSE,FRAG_REACH,closest,sight,shotRay,stepWeapon,freshArms,seedFor:spawning.seedFor,
     rules,TICK_RATE,GOAL,ROUND,RESPAWN,PROTECT,REWIND,MAX_PLAYERS,WEAPONS};
 })();
 if (typeof module!=='undefined') module.exports=ArenaGame;

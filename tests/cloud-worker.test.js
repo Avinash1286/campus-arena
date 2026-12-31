@@ -6,6 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {DatabaseSync} = require('node:sqlite');
 const ArenaWire = require('../src/arena/wire');
+const {approach} = require('./approach');
 const origin = 'https://example.test';
 
 // Run the real migration and statements in memory. Delay each read until the
@@ -67,9 +68,11 @@ async function service(t,ctx) {
 
 test('upgrading a live lobby preserves its original pads and new invites require the campus version',async t=>{
   const {db,enter,poll}=await service(t);
+  t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(7));
   let now=1_750_000_000_000;
   t.mock.method(Date,'now',()=>now);
-  assert.match((await enter({create:true,version:2}))[0].message,/refresh/i);
+  for (const version of [2,3])
+    assert.match((await enter({create:true,version}))[0].message,/refresh/i);
   for(const legacy of [true,false]) {
     const [host]=await enter({create:true,capacity:2,mode:'solo'});
     const key='v2/'+host.code;
@@ -84,11 +87,13 @@ test('upgrading a live lobby preserves its original pads and new invites require
     const [guest]=await enter({code:host.code});
     for(const peer of [host,guest])await poll(peer,{type:'loaded'},{type:'ready',value:true});
     now+=3100;
-    const {round,match}=await poll(host);
+    const start=await poll(host),{match}=start;
     assert.equal(Number.isInteger(match.area),!legacy);
-    for(let seq=1;seq<=13;seq++) {
+    const lane=await approach(start,host,guest,poll,ms=>now+=ms);
+    if (!legacy) assert.ok(lane.seq>1,'A campus duel must require movement before the first clear shot');
+    for(let seq=lane.seq;seq<lane.seq+13;seq++) {
       now+=72;
-      await poll(host,{type:'input',round,seq,yaw:match.players[0].yaw,pitch:0,forward:0,right:0,fire:true,aim:true});
+      await poll(host,{...lane.shot,seq});
       await poll(guest);
     }
     // Keep both seats active through the whole respawn. The service
@@ -111,6 +116,7 @@ test('upgrading a live lobby preserves its original pads and new invites require
 
 test('D1 polling preserves a duel through racing updates, pauses and rejoining', async t => {
   const {env,fetch,post,enter,poll} = await service(t);
+  t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(7));
   let now = 1_750_000_000_000;
   t.mock.method(Date, 'now', () => now);
   assert.equal(await (await fetch(new Request(origin + '/campus.bin'))).text(), '/campus.bin');
@@ -132,10 +138,10 @@ test('D1 polling preserves a duel through racing updates, pauses and rejoining',
   now += 2800;
   const start = await poll(b);
   assert.equal(start.phase, 'play');
-  const pulse = {type: 'input', round: start.round, forward: 0, right: 0, yaw: start.match.players[0].yaw, pitch: 0, fire: true};
-  for (let seq = 1; seq <= 12; seq++) {
+  const lane = await approach(start,a,b,poll,ms=>now+=ms);
+  for (let seq = lane.seq; seq < lane.seq+12; seq++) {
     now += 75;
-    const host = await poll(a, {...pulse, seq});
+    const host = await poll(a, {...lane.shot, seq});
     const peer = await poll(b);
     assert.equal(host.ack, seq);
     assert.deepEqual(peer.match, host.match);
@@ -167,6 +173,7 @@ test('D1 polling preserves a duel through racing updates, pauses and rejoining',
 
 test('a lost rejoin welcome can be recovered on a fresh channel without restarting the duel',async t=>{
   const {fetch,enter,poll}=await service(t);
+  t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(7));
   let now=1_750_000_000_000;
   t.mock.method(Date,'now',()=>now);
   const [host]=await enter({create:true,capacity:2}),{code}=host;
@@ -175,10 +182,10 @@ test('a lost rejoin welcome can be recovered on a fresh channel without restarti
   now+=3100;
   const start=await poll(host);
   assert.equal(start.phase,'play');
-  const input={type:'input',round:start.round,forward:0,right:0,yaw:start.match.players[0].yaw,pitch:0,fire:true};
-  for (let seq=1;seq<=12;seq++) {
+  const lane=await approach(start,host,guest,poll,ms=>now+=ms);
+  for (let seq=lane.seq;seq<lane.seq+12;seq++) {
     now+=75;
-    await poll(host,{...input,seq});
+    await poll(host,{...lane.shot,seq});
   }
   const scored=await poll(host);
   assert.equal(scored.match.players[0].score,1);

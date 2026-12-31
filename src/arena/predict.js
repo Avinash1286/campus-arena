@@ -21,13 +21,40 @@ const ArenaPrediction = (() => {
     if(mag>3) {left*=3/mag;right*=3/mag;}
     return a+delta*(t*t*(3-2*t)+left*t*(1-t)**2-right*t*t*(1-t));
   }
-  const between=(a,b,t,span=0)=>{
+  // A sparse pair can straddle takeoff or touchdown. Trace the airborne
+  // endpoint to the grounded feet, backwards in time for a takeoff. This
+  // keeps the landing animation and footsteps on the visible contact frame.
+  function groundTransition(a,b,pose,t,seconds,world) {
+    const launch=a.grounded,air=launch?b:a;
+    const ground=M.feet(launch?a:b,world),height=M.feet(air,world)-ground;
+    const speed=launch?-air.vy:air.vy;
+    const squared=speed*speed+2*M.GRAVITY*height;
+    // A different stair or support between packets may be inconsistent
+    // with a single flight. Allow for rounding in the compact wire format.
+    if(squared<-.25)return;
+    const flight=(speed+Math.sqrt(Math.max(0,squared)))/M.GRAVITY;
+    if(flight<=0 || flight>seconds+.002)return;
+    const elapsed=(launch?1-t:t)*seconds;
+    pose.grounded=elapsed>=flight;
+    pose.vy=pose.grounded?0:(launch?-1:1)*(speed-M.GRAVITY*elapsed);
+    const rise=pose.grounded?0:height+elapsed*(speed-.5*M.GRAVITY*elapsed);
+    pose.y+=ground+rise-M.feet(pose,world);
+  }
+  const between=(a,b,t,span=0,world)=>{
     if (!a || !b || a.deaths!==b.deaths || a.away!==b.away || !!a.respawn!==!!b.respawn) return b;
     const value={...b};
     for (const key of ['x','y','z','crouch','ads','pitch']) value[key]=mix(a[key],b[key],t);
     // An optic belongs to one gun. Never flash the scope mask for the
     // first frame of a swap from a different weapon that was already aimed.
     if (a.weapon!==b.weapon) value.ads=b.ads;
+    if(span>0 && t<1) {
+      // Stride and lean use velocity. Follow the sampled pose instead of
+      // switching direction as soon as the next packet becomes available.
+      value.vx=mix(a.vx,b.vx,t);
+      value.vz=mix(a.vz,b.vz,t);
+      if(a.grounded!==b.grounded && span<=42)
+        groundTransition(a,b,value,t,span/G.TICK_RATE,world);
+    }
     if(span>1 && span<=42 && t>0 && t<1) {
       value.x=hermite(a.x,b.x,a.vx,b.vx,t,span);
       value.z=hermite(a.z,b.z,a.vz,b.vz,t,span);
@@ -233,7 +260,7 @@ const ArenaPrediction = (() => {
         if (i===id) return me;
         if (!active || active.away || active.respawn) return active;
         if (clock<discontinuity[i]?.tick) return discontinuity[i].player;
-        const remote=between(a.players[i],b.players[i],t,b.tick-a.tick);
+        const remote=between(a.players[i],b.players[i],t,b.tick-a.tick,world);
         if (!remote || remote.deaths!==active.deaths || remote.respawn || remote.away) return active;
         if (practice) return remote;
         const lead=Math.max(0,clock-b.tick)/G.TICK_RATE;
@@ -261,8 +288,11 @@ const ArenaPrediction = (() => {
         const old=visible[i];
         if(old) {
           const distance=Math.hypot(x-old.x,z-old.z),limit=dt*.068;
-          if(distance>limit && distance<12) {
-            const weight=1-limit/distance;
+          if(distance>limit) {
+            // Long packet gaps can produce a large miss even without a
+            // teleport. Recover proportionally until normal stride catches
+            // up. A genuine discontinuity clears visible[] in update().
+            const weight=Math.min(1-limit/distance,Math.exp(-dt/85));
             [x,z]=move({...remote,x,y,z},(old.x-x)*weight,(old.z-z)*weight);
           }
           y=old.y+clamp(y-old.y,-dt*.045,dt*.045);

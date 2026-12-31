@@ -6,6 +6,21 @@ let xPos:f32=0,yPos:f32=0,zPos:f32=0, cx:f32=0,cy:f32=0,f:f32=0;
 let S:f32=0,C:f32=1,U:f32=0,V:f32=1;
 let drawColor:u32=0;
 const near:f32=.42;
+let table:usize=0,pools:usize=0,air:u32=0xffe4d6c4,mist:u32=0xffc9c2ae;
+let hazeScale:f32=1,shadowWeight:u32=100;
+let shadeX:f32=1.12,shadeZ:f32=-.57,widthX:f32=.45357,widthZ:f32=.89121;
+let lengthScale:f32=9.10,reach:f32=14;
+
+// One setup per selection. A zero table uses the original midday colours.
+export function daylight(colors:usize,lamps:usize,rim:u32,haze:f32,shade:u32,nx:f32,nz:f32):void {
+  table=colors;pools=lamps;
+  air=colors?rim:0xffe4d6c4;mist=colors?rim:0xffc9c2ae;hazeScale=haze;
+  shadowWeight=shade;shadeX=nx;shadeZ=nz;
+  const length=Mathf.sqrt(nx*nx+nz*nz);
+  widthX=-nz/length;widthZ=nx/length;
+  lengthScale=14.37/(length*length);
+  reach=max(<f32>14,8*length+2);
+}
 
 @inline function lerpColor(from:u32,to:u32,k:u32):u32 {
   const rb:u32=0xff00ff;
@@ -13,6 +28,24 @@ const near:f32=.42;
   const a=from&rb,b=from&g;
   return ((a+((((to&rb)-a)*k)>>8))&rb) |
          ((b+((((to&g)-b)*k)>>8))&g) | 0xff000000;
+}
+
+@inline function lit(base:u32,x:f32,z:f32,spill:f32):u32 {
+  if(!table)return base;
+  const diffuse:u32=0xff000000 | <u32>load<u8>(table+(base&255)) |
+    (<u32>load<u8>(table+256+((base>>8)&255))<<8) | (<u32>load<u8>(table+512+((base>>16)&255))<<16);
+  if(pools && spill>0 && x>=0 && x<1534 && z>=0 && z<1022) {
+    const i=texCoord(x)>>1,j=texCoord(z)>>1;
+    const p=pools+i+768*j;
+    const a=<f32>load<u8>(p),b=<f32>load<u8>(p+1),c=<f32>load<u8>(p+768),d=<f32>load<u8>(p+769);
+    if(a+b+c+d>0) {
+      const u=x*.5-<f32>i,v=z*.5-<f32>j;
+      const weight=<u32>(((a+(b-a)*u)*(1-v)+(c+(d-c)*u)*v)*spill);
+      const lamp=x>1200?0xfff6deb2:0xff79b4ff;
+      return lerpColor(diffuse,lerpColor(base,lamp,112),weight);
+    }
+  }
+  return diffuse;
 }
 
 // Avoid saturating float conversions in the inner loops. At 1.5 * 2^23,
@@ -111,7 +144,12 @@ function clip(ax:f32,ay:f32,az:f32,bx:f32,by:f32,bz:f32,cx:f32,cy:f32,cz:f32):vo
   if(!inside && ((ax>az*cx && bx>bz*cx && xx>cz*cx) || (ax<-az*cx && bx<-bz*cx && xx<-cz*cx)))return;
   const ay=f*(U*a-V*y0),by=f*(U*b-V*y1),yy=f*(U*c-V*y2);
   if(!inside && ((ay>az*cy && by>bz*cy && yy>cz*cy) || (ay<-az*cy && by<-bz*cy && yy<-cz*cy)))return;
-  drawColor=lerpColor(load<u32>(p+20),0xffe4d6c4,haze);
+  let surface=load<u32>(p+20);
+  if(table) {
+    const spill=min(<f32>.5,(30-yPos-(y0+y1+y2)/3)*.025);
+    surface=lit(surface,xPos+(x0+x1+x2)/3,zPos+(z0+z1+z2)/3,spill);
+  }
+  drawColor=lerpColor(surface,air,haze);
   emit(project,ax,ay,az,bx,by,bz,xx,yy,cz);
 }
 
@@ -126,7 +164,7 @@ function scenery(chunks:usize,n:i32,data:usize):void {
     const along=x*S-z*C,forward=along*V+y*U;
     const sx=Mathf.abs(x*C+z*S)*f,sy=Mathf.abs(along*U-V*y)*f;
     if(forward+r<near || sx>forward*cx+r*angleX || sy>forward*cy+r*angleY)continue;
-    const haze=<u32>min(<f32>194,dist*.00027);
+    const haze=<u32>min(<f32>194,dist*.00027*hazeScale);
     const start=data+24*<i32>load<f32>(p),end=start+24*<i32>load<f32>(p+4);
     // Only batches touching a view plane need per-face clipping. The two
     // constant arguments let the compiler remove those tests in the first loop.
@@ -194,12 +232,12 @@ function background(floor:f32,panorama:usize):void {
       const du=C*step,dv=S*step;
       let px=xPos+S*(forward*dist)-cx*du;
       let pz=zPos-C*(forward*dist)-cx*dv;
-      const haze=<u32>min(<f32>230,dist*dist*.00031);
+      const haze=<u32>min(<f32>230,dist*dist*.00031*hazeScale);
       for(let x=0;x<w;x++){
         const off=start+4*x;
         if(load<f32>(depth+off)<iz*.985) {
-          const sample=ground(px,pz,step);
-          store<u32>(color+off,haze>0?lerpColor(sample,0xffc9c2ae,haze):sample);
+          const sample=lit(ground(px,pz,step),px,pz,1);
+          store<u32>(color+off,haze>0?lerpColor(sample,mist,haze):sample);
           store<f32>(depth+off,iz*.985);
         }
         px+=du;pz+=dv;
@@ -271,19 +309,19 @@ export function figure(tile:usize,left:f32,top:f32,width:f32,height:f32,d:f32,sh
 // only scanlines covered by its footprint and skip foreground architecture.
 export function shadow(tile:usize,x:f32,y:f32,z:f32,low:f32):void {
   const ex=xPos-x,ez=zPos-z;
-  const nx:f32=1.12*5.,nz:f32=-.57*5.;
+  const nx=shadeX*5.,nz=shadeZ*5.;
   const forward=(nx-ex)*S-(nz-ez)*C;
   const vertical=y-yPos;
   const d=V*forward+U*vertical;
-  if (d< -15 || d>171 || vertical>=0)return;
+  if (d< -reach-1 || d>157+reach || vertical>=0)return;
   const right=(nx-ex)*C+(nz-ez)*S;
-  if(d>16 && Mathf.abs(right)*f>d*cx+21*(f+cx))return;
+  if(d>reach+2 && Mathf.abs(right)*f>d*cx+(reach+7)*(f+cx))return;
   // When the footprint crosses the camera, its projected center can be
   // behind the eye even though the shadow still covers the foreground.
   let start=0,end=h;
-  if(d>16) {
+  if(d>reach+2) {
     const middle=cy+f*(forward*U-vertical*V)/d;
-    const span=f*16/(d-16);
+    const span=f*(reach+2)/(d-reach-2);
     start=max(0,<i32>(middle-span));end=min(h,<i32>Mathf.ceil(middle+span));
   }
   for(let row=start;row<end;row++) {
@@ -293,18 +331,18 @@ export function shadow(tile:usize,x:f32,y:f32,z:f32,low:f32):void {
     const dist:f32=1/iz;
     const along=(V-U*rayY)*dist;
     const diff=along-forward;
-    if (Mathf.abs(diff)>14)continue;
+    if (Mathf.abs(diff)>reach)continue;
     const dx=dist/f;
-    const a=max(0,<i32>(cx+(right-14)/dx)),b=min(w,<i32>Mathf.ceil(cx+(right+14)/dx));
+    const a=max(0,<i32>(cx+(right-reach)/dx)),b=min(w,<i32>Mathf.ceil(cx+(right+reach)/dx));
     let lx=ex+S*along+C*(<f32>a-cx)*dx;
     let lz=ez-C*along+S*(<f32>a-cx)*dx;
     for(let col=a;col<b;col++){
       const at=4*(row*w+col);
-      const px=texCoord(<f32>96+(lx*.45357+lz*.89121)*14.37);
-      const py=texCoord(<f32>176-(lx*1.12-lz*.57)*9.10-low);
+      const px=texCoord(<f32>96+(lx*widthX+lz*widthZ)*14.37);
+      const py=texCoord(<f32>176-(lx*shadeX+lz*shadeZ)*lengthScale-low);
       if (<u32>px<192 && <u32>py<192 && load<f32>(depth+at)<iz*1.035 &&
           load<u8>(tile+4*(px+py*192)+3)>110) {
-        store<u32>(color+at,lerpColor(load<u32>(color+at),0xff331d13,100));
+        store<u32>(color+at,lerpColor(load<u32>(color+at),0xff331d13,shadowWeight));
       }
       lx+=C*dx;lz+=S*dx;
     }

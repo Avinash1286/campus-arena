@@ -173,7 +173,7 @@ test('landscape touch controls, scoreboard and six-weapon drawer in a full room'
   await page.locator('#rotate').waitFor();
   await resize(page, cdp, notched);
   await page.locator('#rotate').waitFor({state:'hidden'});
-  await checkLayout(page, notched, '#format,#screenToggle,#volume,#nick,#enter,#practice,#roam,#help,#quality');
+  await checkLayout(page, notched, '#format,#screenToggle,#volume,#nick,#enter,#hunt,#practice,#roam,#loadout,#help,#timeOfDay,#quality');
   await page.selectOption('#format', 'collect');
   await page.tap('#enter');
   await page.locator('#ready:enabled').waitFor();
@@ -318,7 +318,7 @@ test('landscape Free roam keeps navigation, jump and crouch reachable and pauses
     Element.prototype.requestFullscreen=async()=>{throw new DOMException('Denied','NotAllowedError');};
   });
   await page.goto('http://127.0.0.1:'+server.address().port);
-  const layout='#screenToggle,#volume,#format,#nick,#enter,#changeMode,#practice,#roam,#help,#quality';
+  const layout='#screenToggle,#volume,#format,#nick,#enter,#changeMode,#hunt,#practice,#roam,#loadout,#help,#timeOfDay,#quality';
   await capture('mobile-home');
   for (const screen of [notched,compact,narrow,short]) {
     await resize(page,cdp,screen);

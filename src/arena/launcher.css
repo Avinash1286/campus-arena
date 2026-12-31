@@ -1,0 +1,207 @@
+/* The launcher sits over the illustrated campus. The in-game HUD has its own palette. */
+:root { --ink:#081315; --paper:#f5f5ee; --lime:#c5fa4c; --muted:#c2cfd1; --orange:#ffad54; background:var(--ink) }
+body { background:transparent; isolation:isolate; --deck:clamp(370px,33.5vw,468px); --pad:clamp(12px,1.22vw,22px) }
+main { isolation:auto }
+.battleScene { position:fixed; inset:0; z-index:-1; overflow:hidden; pointer-events:none; background:#081316 }
+.battleScene img { width:100%; height:100%; object-fit:cover; object-position:65% 32%; filter:var(--light-preview,none) }
+.battleScene::after { content:""; position:absolute; inset:0;
+  background:linear-gradient(90deg,#061014e8,rgba(5,16,21,.82) 24%,rgba(6,18,19,.36) 45%,transparent 67%),
+    linear-gradient(180deg,#020b11bc,transparent 18%,transparent 67%,#041013d4 94%,#031013f5) }
+.inRoom .battleScene::after { background:linear-gradient(90deg,#031113f5 15%,#051217db 42%,#0002 80%),linear-gradient(#0311139e,transparent,#031113b0) }
+.playing .battleScene { display:none }
+header { height:clamp(62px,9.5svh,89px); gap:18px; border-color:#e6f4ed36 }
+header .brand { display:flex; align-items:center; gap:16px; color:var(--paper); font:bold 14px/1.1 Arial,sans-serif; margin-right:auto; white-space:nowrap }
+.brand span { padding:3px 0 2px 16px; border-left:1px solid #d1e4df55 }
+.brand small { display:block; font:700 10px/1.2 var(--mono); text-transform:uppercase; color:var(--muted); margin-top:5px; letter-spacing:.12em }
+header .mode { color:var(--paper); font-size:12px; text-shadow:0 2px 4px #031114 }
+header .mode::before { display:none }
+#format { background:#061419e6; border-color:#b7d3d45c; color:var(--paper); padding-left:12px; width:161px }
+#screenToggle { margin:0 }
+header .icon { border:1px solid #d6e3e54d; color:var(--paper); background:#031218b8; width:42px; height:42px }
+header .icon + .icon { margin-left:-10px }
+#home { display:block; width:var(--deck); text-align:left }
+#home h1 { margin:0 0 clamp(12px,2.4vh,28px); width:min(100%,49svh); text-transform:uppercase; transform:none; line-height:1; color:var(--paper) }
+#home h1 svg { width:100%; height:auto; display:block; fill:currentColor; stroke:none; filter:drop-shadow(0 6px 7px #060f1466) }
+.arenaInk { color:var(--lime) }
+#home h1 span { display:none }
+#entry { width:100%; gap:clamp(8px,1.16vh,13px); position:relative }
+.modeBrief { color:#e1ebe9; font:500 clamp(14px,1.15vw,17px)/1.4 Arial,sans-serif; min-height:1.4em; margin:0 0 clamp(4px,1.2vh,12px); text-shadow:0 1px 6px #000 }
+#entry[inert] > * { visibility:hidden }
+#entry .entryRow { gap:10px; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)) }
+#entry .identityRow { grid-template-columns:minmax(0,1fr) auto }
+#entry .identityRow label { height:clamp(44px,5.6vh,52px); display:flex; min-width:0; padding:0 14px;
+  background:#041116bf; border:1px solid #b6d4de52; color:#bbcccd; gap:10px }
+#entry .identityRow .field:focus-within,#entry .identityRow .capacity:focus-within { border-color:var(--lime) }
+#entry .identityRow input { font-size:15px; width:100% }
+#entry .identityRow .capacity { padding-right:8px; color:var(--paper) }
+#entry #capacity { background-color:transparent; font-size:14px; padding:0; margin:0; min-height:0; height:100%; color:#fff }
+#capacity option { color:var(--paper); background:var(--ink) }
+#entry #codeField { width:calc(var(--deck)*.4); min-width:0 }
+#entry #joinCode { letter-spacing:0 }
+#entry button { min-width:0; text-align:left; justify-content:flex-start; gap:clamp(9px,1vw,16px); padding-inline:var(--pad);
+  color:var(--paper); height:clamp(58px,7.7svh,76px); background:linear-gradient(110deg,#14272eeb,#09191de6);
+  border:1px solid #c4dad955; transition:background-color .13s,border-color .13s,transform .13s }
+#entry button b { display:block; font:800 clamp(16px,1.37vw,21px)/1.1 Arial,sans-serif; letter-spacing:-.018em }
+#entry button small { display:block; margin-top:5px; font:500 clamp(12px,.95vw,14px)/1.1 Arial,sans-serif; color:var(--muted) }
+#entry button svg { width:24px; height:24px; color:var(--lime) }
+#entry #enter { border-color:var(--lime); background:var(--lime); color:#101a0b;
+  clip-path:polygon(0 0,100% 0,100% calc(100% - 10px),calc(100% - 10px) 100%,0 100%) }
+#entry #enter svg { color:#142211; stroke-width:2.5 }
+#entry #enter small { color:#31451b }
+#entry.joining .createIcon,#entry:not(.joining) .joinIcon { display:none }
+#entry.joining #changeMode svg { transform:rotate(180deg) }
+#entry button:hover:not(:disabled),#loadout:hover:not(:disabled),header .icon:hover { background:#1b353b; border-color:var(--lime) }
+#entry #enter:hover:not(:disabled) { background:#dafd8c }
+#entry button:active:not(:disabled) { transform:translateY(1px) }
+#entry #enter:focus-visible { box-shadow:inset 0 0 0 3px #1b3a23 }
+.soloRule { color:#deeceb; font:700 12px/1 var(--mono); display:flex; align-items:center; gap:12px; letter-spacing:.16em;
+  text-transform:uppercase; margin:clamp(8px,1.8svh,20px) 0 2px }
+.soloRule::after { content:""; flex:1; height:1px; background:linear-gradient(90deg,#b9cfd263,#b9cfd223) }
+#entry #hunt { background:linear-gradient(105deg,#483225ef,#191d1fe8 88%); border-color:#ecad6b8a }
+#entry #hunt svg { color:var(--orange); width:27px; height:27px }
+#entry #hunt svg:last-child { width:22px; margin-left:auto }
+#entry #hunt:hover { background:#453425; border-color:var(--orange) }
+#entry #hunt small { color:#f2daca }
+#entry #roam[aria-busy=true] small { display:none }
+#entry #roam[aria-busy=true] b { font-size:13px; white-space:normal }
+#entry #error { bottom:100%; margin-bottom:4px; background:#441e13 }
+.hunting .mode { visibility:hidden }
+.hunting #setup { padding-inline:14px }
+.hunting #huntCount { color:var(--lime); font-weight:700 }
+.hunting #guide .roundRules { display:none }
+.inRoom .seats { background:#061316b3; padding-inline:12px }
+footer { height:clamp(64px,10svh,90px); gap:clamp(14px,2.6vw,38px); font-size:14px }
+footer #help { gap:9px; font-weight:bold; color:var(--paper) }
+footer #help b { font:700 20px/1 Arial,sans-serif }
+footer select { background:#07171dcc }
+footer .dayPicker { margin-left:auto }
+footer a { white-space:nowrap }
+footer #loadout { position:absolute; bottom:calc(100% + 3.4svh); right:0; padding:8px 17px 8px 10px;
+  display:flex; gap:18px; align-items:center; justify-content:flex-start; background:#081820ee; border:1px solid #eaffec66;
+  border-left:3px solid var(--lime); width:clamp(292px,25vw,369px); height:clamp(68px,9.4vh,94px); color:white;
+  box-shadow:0 8px 25px #02080a4a; text-align:left }
+.gunArt { width:42%; aspect-ratio:5/2; background:url(loadout.webp) no-repeat 0 0/200% 300%; filter:drop-shadow(0 4px 3px #050c11) }
+[data-slot="1"] .gunArt { background-position:100% 0 }
+[data-slot="2"] .gunArt { background-position:0 50% }
+[data-slot="3"] .gunArt { background-position:100% 50% }
+[data-slot="4"] .gunArt { background-position:0 100% }
+[data-slot="5"] .gunArt { background-position:100% 100% }
+.gunInfo { display:grid; gap:5px }
+.gunInfo small { font:700 10px var(--mono); text-transform:uppercase; letter-spacing:.1em; color:#c5d9d9 }
+footer #equipped { font:800 18px/1 Arial,sans-serif; display:block; min-height:1em; color:var(--paper) }
+#loadout svg { display:block; margin-left:auto }
+@media (orientation:landscape) and (min-height:651px) and (max-height:740px) {
+  #home h1 { width:min(90%,45svh); margin-bottom:14px }
+  main { padding-block:6px }
+  footer { height:56px }
+}
+@media (max-width:940px) {
+  body { --deck:min(365px,48vw) }
+  footer a span { display:none }
+  .brand span { display:none }
+  #entry .identityRow label { padding:0 9px; gap:6px }
+  #entry button small { font-size:12px }
+  #entry button svg { width:19px }
+  footer #loadout { width:258px; gap:9px; padding:8px 11px }
+}
+@media (orientation:portrait) {
+  body { --deck:min(100%,440px); padding-inline:4.5% }
+  .battleScene img { object-position:74% 0; height:62% }
+  .battleScene::after { background:linear-gradient(180deg,#05111494,transparent 18%,#061316c2 46%,#061316 62%),linear-gradient(90deg,#061316bf,transparent 70%) }
+  .inRoom .battleScene::after { background:#031013dc }
+  #home { margin:0 auto; width:var(--deck); align-self:end }
+  #home h1 { width:min(58%,300px); margin:clamp(68px,16svh,240px) 0 18px }
+  header { height:58px; gap:7px }
+  header .icon { width:36px;height:36px }
+  header .icon + .icon { margin-left:0 }
+  .matchType { font-size:0 }
+  .modeBrief { font-size:13px }
+  #entry #codeField { width:135px }
+  footer { height:auto; padding-block:8px; flex-wrap:wrap }
+  footer #loadout { position:static; order:-1; width:100%; height:62px; grid-column:1/-1; justify-content:center }
+  footer .gunArt { width:120px }
+  footer .dayPicker { margin:0 }
+  footer a { text-align:center }
+}
+@media (orientation:landscape) and (max-height:650px) {
+  body { --deck:clamp(306px,47vw,406px); padding-inline:max(3.4%,env(safe-area-inset-left)) max(3.4%,env(safe-area-inset-right)) }
+  header,footer { height:clamp(40px,9.8svh,55px); gap:12px }
+  header .icon { width:36px; height:36px }
+  header .icon + .icon { margin-left:-4px }
+  .brand span { display:none }
+  .battleScene img { object-position:66% 22% }
+  body:not(.inRoom) main { padding-block:5px; text-align:left }
+  #home h1 { margin:0 0 9px; width:max-content; font-size:clamp(35px,11.6svh,70px); line-height:.95; transform:skew(-10deg) scaleX(.7); transform-origin:left center }
+  #home h1 svg,.soloRule { display:none }
+  #home h1 span { display:block }
+  #home h1 strong { margin-left:0 }
+  #entry { gap:6px }
+  #entry .entryRow { gap:6px }
+  .modeBrief { font-size:13px; margin-bottom:3px }
+  #entry button { height:clamp(43px,12svh,60px); padding-inline:10px; gap:8px }
+  #entry button b { font-size:15px }
+  #entry button small { font-size:11px; margin-top:3px }
+  #entry button svg { width:18px;height:18px }
+  #entry .identityRow label { height:clamp(36px,9svh,46px) }
+  #entry .identityRow input,#entry #capacity { font-size:13px }
+  #entry .identityRow label svg { width:17px }
+  #entry #hunt svg { width:21px;height:21px }
+  #entry #hunt { margin-top:3px }
+  footer #loadout { width:218px; height:54px; gap:9px; padding:4px 9px; bottom:calc(100% + 13px) }
+  .gunInfo small { font-size:9px;letter-spacing:0 }
+  footer #equipped { font-size:15px }
+  #loadout svg { width:16px }
+  /* Settle the footer on the join gesture, before the room handshake completes. */
+  body:is(.inRoom,:has(#enter:disabled)):not(.roaming) footer {
+    & #loadout { position:static; height:100%; background:transparent; border:none; box-shadow:none; padding:0; width:134px }
+    & #loadout svg,& #loadout .gunArt,& a { display:none }
+    & #loadout .gunInfo { display:flex; align-items:center; gap:8px }
+    & .gunInfo small { font-size:0 }
+    & .gunInfo small::after { content:"Weapon"; font-size:11px; color:var(--lime) }
+  }
+  footer select { min-height:30px; padding-block:3px }
+}
+@media (orientation:landscape) and (max-height:415px) {
+  .modeBrief { display:none }
+  #entry { gap:4px }
+  #entry .entryRow { gap:5px }
+  #home h1 { font-size:min(7vw,10svh); margin-bottom:6px }
+  #entry #hunt { margin-top:0 }
+  #entry button { height:clamp(38px,12svh,46px) }
+  #entry .identityRow label { height:35px }
+  #entry .identityRow .nickname svg { display:none }
+  #entry button b { font-size:14px }
+  #entry button small { font-size:11px }
+  footer .graphics,header .matchType { font-size:0 }
+  footer select { font-size:13px }
+}
+@media (orientation:landscape) and (max-height:340px) {
+  body:not(.inRoom) main { min-height:0; padding:0; overflow:visible }
+  #home { --deck:min(304px,56%) }
+  #home h1 { left:calc(50% + var(--deck) / 2 + 5px); top:3%; transform:translateX(-50%) skew(-10deg) scaleX(.66); transform-origin:center; position:absolute; font-size:min(5.5vw,34px) }
+  #entry #codeField { width:112px; padding-inline:7px }
+  #entry .identityRow .nickname { padding-inline:7px }
+  #entry .identityRow input { font-size:12px }
+  #entry { position:static }
+  #entry button,#entry .identityRow label { height:clamp(30px,calc((100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 102px) / 4),44px) }
+  #entry #error { left:calc(56% + 7px); right:0; bottom:40%; width:auto }
+  footer #loadout { width:198px; bottom:calc(100% + 7px); height:42px }
+  footer .gunArt { width:72px }
+}
+@media (orientation:landscape) and (max-height:276px) {
+  #entry button small { display:none }
+  #entry button { justify-content:center }
+  #entry #hunt svg:last-child { display:none }
+  #entry .identityRow label { padding-inline:6px }
+}
+@media (max-width:560px) {
+  #entry button { padding-inline:7px; gap:6px }
+  #entry button small { font-size:11px }
+  #entry button svg { width:17px }
+  #entry .identityRow input { font-size:14px }
+}
+@media (max-height:415px) {
+  .inRoom .seats { padding-inline:6px }
+}
+@media (prefers-reduced-motion:reduce) { #entry button { transition:none } }
+body.rotating > :is(header,main,footer) { visibility:hidden }

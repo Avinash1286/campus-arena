@@ -85,11 +85,29 @@ const ArenaMotion = (() => {
     return dx*dx+dz*dz < radius*radius;
   }
   // Walking and contact pushes can both leave a ledge or land on low cover.
-  function moveBody(walker,world,p,base,dx,dz) {
+  function moveBody(walker,world,p,base,dx,dz,motion) {
     const heights=base>2 ? terrain(walker,world).heights : null;
     const pass=heights ? shape=>heights.get(shape)<=base+.015 : null;
     const point=walker.move([p.x,p.z],dx,dz,pass);
     const [x,z]=point;
+    // Measure residual velocity at contact, excluding travel before impact.
+    // A tiny probe uses the same solver for flat walls and two-wall corners.
+    if (motion) {
+      let mx=x-p.x,mz=z-p.z;
+      if (mx*mx+mz*mz>1e-12 && (dx-mx)**2+(dz-mz)**2>1e-12) {
+        const scale=1024;
+        const [u,v]=walker.move(point,dx/scale,dz/scale,pass);
+        mx=(u-x)*scale;mz=(v-z)*scale;
+        // Numerical separation from an overlap cannot add kinetic energy.
+        const limit=dx*dx+dz*dz,actual=mx*mx+mz*mz;
+        if(actual>limit) {
+          const k=Math.sqrt(limit/actual);
+          mx*=k;mz*=k;
+        }
+      }
+      motion.vx=clamp(mx*TICK_RATE,-46,46);
+      motion.vz=clamp(mz*TICK_RATE,-46,46);
+    }
     let support=walker.floor(point);
     if (heights) {
       const near=walker.near(point);
@@ -124,7 +142,9 @@ const ArenaMotion = (() => {
     const targetX=(sn*forward+cs*right)*speed,targetZ=(sn*right-cs*forward)*speed;
     const changeX=targetX-p.vx,changeZ=targetZ-p.vz;
     const braking=changeX*p.vx+changeZ*p.vz<0;
-    const traction=p.grounded ? braking ? 1.73 : 1.33 : .075;
+    // Releasing the stick in flight leaves only drag. A small deflection
+    // gives proportionally less steering than a full turn.
+    const traction=p.grounded ? braking ? 1.73 : 1.33 : .075*Math.min(1,length);
     const accel=Math.min(1,traction*GRAVITY*DT/Math.max(.00001,Math.hypot(changeX,changeZ)));
     const drag=p.grounded?1:Math.exp(-.045*DT);
     let vx=(p.vx+changeX*accel)*drag;
@@ -135,16 +155,20 @@ const ArenaMotion = (() => {
       const speed=Math.max(0,previousSpeed-.61*GRAVITY*DT);
       vx=p.vx*speed/previousSpeed;vz=p.vz*speed/previousSpeed;
     }
-    if (length<.04 && vx*vx+vz*vz<.09) vx=vz=0;
+    if (p.grounded && length<.04 && vx*vx+vz*vz<.09) vx=vz=0;
     let vy=p.vy||0, base=feet(p,world);
     let grace=p.grounded ? 5 : Math.max(0,(p.grace||0)-1);
     if (input?.jump===true && !p.jumpHeld && grace && !crouch) {
       vy=Math.sqrt(2*GRAVITY*6);grace=0;
-      // The take-off impulse has a horizontal component when jumping from
-      // a standstill. Never reset an established running velocity in midair.
-      if(p.grounded && previousSpeed<8 && length>.15) {
-        const push=Math.min(1,22/Math.max(1,Math.hypot(targetX,targetZ)));
-        vx=targetX*push;vz=targetZ*push;
+      // A ground push can supply up to a standing long jump's speed.
+      // Top up the existing momentum instead of replacing it, avoiding
+      // a shorter leap when the player takes a few steps first.
+      if(p.grounded && length>0) {
+        const desired=Math.hypot(targetX,targetZ);
+        const push=Math.min(22,desired)-Math.hypot(vx,vz);
+        if(push>0) {
+          vx+=targetX*push/desired;vz+=targetZ*push/desired;
+        }
       }
     }
     next.jumpHeld = input?.jump === true;
@@ -155,15 +179,13 @@ const ArenaMotion = (() => {
       next.vx=next.vz=0; next.y=base+world.eye-3.25*next.crouch;
       return next;
     }
-    const [x,z,support]=moveBody(walker,world,p,base,vx*DT,vz*DT);
-    // Preserve tangential motion. Remove the blocked component of velocity.
-    next.vx=clamp((x-p.x)*TICK_RATE,-46,46);
-    next.vz=clamp((z-p.z)*TICK_RATE,-46,46);
+    const [x,z,support]=moveBody(walker,world,p,base,vx*DT,vz*DT,next);
     next.x=x; next.z=z;
     base+=vy*DT-.5*GRAVITY*DT*DT;
     vy-=GRAVITY*DT;
     next.grounded = base<=support+.001 || (p.grounded && vy<=0 && base-support<STEP_DOWN);
     if (next.grounded) {base=support;vy=0;}
+    else {next.sprint=false;next.slide=0;}
     next.vy=vy;
     next.y=base+world.eye-3.25*next.crouch;
     return next;

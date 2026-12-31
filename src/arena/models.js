@@ -886,19 +886,61 @@ const ArenaPose=(()=>{
     const lateral=(vx*Math.cos(yaw)+vz*Math.sin(yaw))/Math.max(1,speed);
     return length*(1-.24*lateral*lateral);
   }
+  // Allow a small look around over planted feet. For a larger turn, step
+  // the leading boot round, then the trailing one. All angles are relative
+  // to the sight line so looking across +/- pi never spins the legs.
+  function pivotFeet(s,yaw,dt,resting) {
+    const delta=(s.lastYaw??yaw)-yaw;
+    const turn=delta-2*PI*Math.round(delta/(2*PI));
+    s.lastYaw=yaw;
+    if(!resting) {
+      if(s.pivot) {
+        const keep=Math.exp(-dt/47),q=s.pivot;
+        q.left*=keep;q.right*=keep;q.lift*=keep;
+        if(Math.max(Math.abs(q.left),Math.abs(q.right),q.lift)<.001)s.pivot=null;
+      }
+      return;
+    }
+    if(!s.pivot && !turn)return;
+    const q=s.pivot??={left:0,right:0,foot:null,lift:0};
+    // Cap the twist during a rapid flick or a large network correction.
+    q.left=Math.max(-.61,Math.min(.61,q.left+turn));
+    q.right=Math.max(-.61,Math.min(.61,q.right+turn));
+    // Use remaining milliseconds for both the easing and the hand-off.
+    // The trailing boot gets any time left in the frame after touchdown.
+    const duration=170;
+    while(dt>0) {
+      if(!q.foot) {
+        const left=Math.abs(q.left),right=Math.abs(q.right);
+        if(Math.max(left,right)<.39)return;
+        q.foot=(left===right?q.left>0:left>right)?'left':'right';
+        q.remaining=duration;
+      }
+      const elapsed=Math.min(dt,q.remaining),before=ramp(0,duration,q.remaining);
+      q.remaining-=elapsed;
+      dt-=elapsed;
+      q[q.foot]*=ramp(0,duration,q.remaining)/before;
+      q.lift=.33*Math.sin(PI*q.remaining/duration)**2;
+      if(!q.remaining)q.foot=null;
+    }
+  }
   // Advance once per displayed frame. Shadows, optics and the main view
   // must be able to sample the same pose without advancing any filters.
   function updateGait(s,p,dt) {
     const rate=1-Math.exp(-dt/44);
-    const vx=p.vx||0,vz=p.vz||0,speed=Math.max(5,Math.hypot(vx,vz));
+    const vx=p.vx||0,vz=p.vz||0,travel=Math.hypot(vx,vz),speed=Math.max(5,travel);
     const x=vx/speed,z=vz/speed;
     s.dirX=(s.dirX??x)*(1-rate)+rate*x;
     s.dirZ=(s.dirZ??z)*(1-rate)+rate*z;
     const tuck=p.grounded?0:1-.84*saturate(Math.abs(p.vy||0)/27)**2;
     s.air=(s.air??tuck)*(1-rate)+rate*tuck;
     s.load=(s.load||0)*(1-rate)+(s.land||0)*rate;
+    // Carry the recovering leg through take-off. Keep the same lead until
+    // both boots have settled so a mid-air direction change can't swap it.
+    if(p.grounded && s.air<.02)s.lead=Math.floor((s.total||0)+.5)%2?1:-1;
+    pivotFeet(s,p.yaw||0,dt,p.grounded && travel<.6 && !p.slide);
   }
-  function freeArms(bones,travel,walk,run,crouch,slide,flight,breath,sideStep) {
+  function freeArms(bones,travel,walk,run,crouch,slide,flight,breath,sideStep,jumpLead) {
     const hands=[];
     for (const s of [-1,1]) {
       // Swing opposite the planted leg. The forearm folds on the forward
@@ -906,7 +948,7 @@ const ArenaPose=(()=>{
       const swing=s*travel,lead=Math.max(0,swing);
       const shoulder=point(bones[1],[1.284*s,2.965,.014]);
       const angle=-.146+breath-.062*walk-.195*run+swing*(.48+.42*run)
-        +.087*crouch+(.57*s-.394)*slide+(.39*s-.052)*flight;
+        +.087*crouch+(.57*s-.394)*slide-(.39*s*jumpLead+.052)*flight;
       const flex=.335+.139*walk+.706*run+swing*(.127+.196*run)
         +.552*crouch+(.312*s-.135)*slide+.425*flight;
       const spread=.229+.284*crouch+.076*slide+.34*flight+(.114+.294*crouch)*sideStep;
@@ -934,6 +976,7 @@ const ArenaPose=(()=>{
     // Fold the legs through the apex and reach back down before landing.
     const vertical=Math.abs(p.vy||0)/27;
     const air=gait?.air??(p.grounded?0:1-.84*saturate(vertical)**2);
+    const jumpLead=gait?.lead??-1,pivot=gait?.pivot;
     const walk=speed*(1-air)*(1-slide);
     const t=.017*Math.sin(.00267*fx.elapsed+i);
     const angle=p.yaw,si=Math.sin(angle),co=Math.cos(angle);
@@ -974,11 +1017,12 @@ const ArenaPose=(()=>{
     const cheek=[.17*ads-.25*raise,-.14*ads-.16*raise,(-.24+.64*down)*ads];
     const head=roam ? pose(target,0,p.pitch*.756-.03+t*.5) :
       pose(add(target,cheek),.084,p.pitch*(.756+(.2-.23*down)*ads)-.052,-.14*ads);
-    const hips=pose(base,(roam?0:-.146)+.197*travel+.186*lateral*walk,.024,.056*support);
+    const twist=pivot ? .36*(pivot.left+pivot.right) : 0;
+    const hips=pose(base,(roam?0:-.146)+.197*travel+.186*lateral*walk+twist,.024,.056*support);
     const bones=[hips,spine,head];
     let rig;
     if (roam) {
-      rig=freeArms(bones,travel,walk,drift*walk,crouch,slide,air,t,Math.abs(lateral)*walk);
+      rig=freeArms(bones,travel,walk,drift*walk,crouch,slide,air,t,Math.abs(lateral)*walk,jumpLead);
     } else {
       const a=animate(p,fx,i);
       const pistol=p.weapon===4,scope=p.weapon===3;
@@ -1058,9 +1102,19 @@ const ArenaPose=(()=>{
         .564*up+Math.hypot(.467*right,.877*tilt)-.303*tilt);
       const hip=point(hips,[s*.54,-.068,.032]);
       const width=.872+.24*crouch+(.425-.22*crouch)*sideStep*drive+s*travel*lateral;
-      const ankle=[s*Math.max(.57,Math.min(2.04,width)),sole+lift+air*(s===1?1.286:.642),
-        -.506*s*(1-drive)-.38*s*sideStep*drive+(base[2]+crouch*(1.52-1.115*sideStep))*drive+
-        travel*forward+.41*air*s+slide*(s===1?3.153:.617)];
+      const kneeLead=s*jumpLead;
+      const ankle=[s*Math.max(.57,Math.min(2.04,width)),sole+lift+air*(.964+.322*kneeLead),
+        -.506*s*(1-drive)*(1-air)-.38*s*sideStep*drive+(base[2]+crouch*(1.52-1.115*sideStep))*drive+
+        travel*forward+.65*air*kneeLead+slide*(s===1?3.153:.617)];
+      const foot=s<0?'left':'right',turn=pivot?.[foot]||0;
+      let axis=RIGHT;
+      if(turn) {
+        const c=Math.cos(turn),sn=Math.sin(turn),x=ankle[0],z=ankle[2];
+        ankle[0]=c*x+sn*z;
+        ankle[2]=c*z-sn*x;
+        axis=[c,0,-sn];
+      }
+      if(pivot?.foot===foot)ankle[1]+=pivot.lift;
       const dx=ankle[0]-hip[0],dy=ankle[1]-hip[1],dz=ankle[2]-hip[2];
       // Ease the last few centimetres of extension to avoid a knee snap
       // when the leading heel approaches its maximum reach.
@@ -1084,9 +1138,10 @@ const ArenaPose=(()=>{
           ankle[1]=Math.max(lowest,ankle[1]+height*(1-lift/.85));
         }
       }
-      const knee=joint(hip,ankle,2.573,2.515,[(.138+.107*crouch)*s+(.394-.22*crouch)*lateral*drive,-.053,1]);
-      bones.push(limb(hip,knee,2.573),limb(knee,ankle,2.515),
-        pose(ankle,.146*s+.29*lateral*drive,pitch,roll));
+      const bend=(.138+.107*crouch)*s+(.394-.22*crouch)*lateral*drive;
+      const knee=joint(hip,ankle,2.573,2.515,[axis[0]*bend-axis[2],-.053,axis[2]*bend+axis[0]]);
+      bones.push(limb(hip,knee,2.573,axis),limb(knee,ankle,2.515,axis),
+        pose(ankle,.146*s+.29*lateral*drive+turn,pitch,roll));
     }
     const global=m=>mul(root,m);
     return {body:bones.map(global),gun:rig.gun.map(global),hands:rig.hands.map(global),
@@ -1257,14 +1312,14 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
       }
       float light=exposureAt(point,n);
       vec3 bounce=indirect(point,n);
-      vec3 sunlight=vec3(1.34,1.092,.817)*light;
+      vec3 sunlight=directLight*vec3(.85,.89,.94)*light;
       vec3 front=vec3(.061,.069,.08);
       if(hand)front+=vec3(.047,.046,.041);
       vec3 c=albedo*(bounce+sunlight*nl+front+hot(point,n));
       vec3 halfVec=normalize(L+v);
       float sparkle=pow(max(0.,dot(n,halfVec)),mix(552.,7.,rough*rough));
       float hemi=smoothstep(-.26,.86,R.y);
-      vec3 env=mix(vec3(.059,.056,.049),vec3(.39,.618,.78),hemi);
+      vec3 env=mix(vec3(.059,.056,.049),vec3(.39,.618,.78),hemi)*skyLight/vec3(.43,.57,.75);
       float rim=pow(1.-nv,2.6);
       c+=sunlight*sparkle*shine*(1.+edge);
       c+=env*mix(.061,.527,metal)*(.118+rim*.415)*(.667+.333*light);
@@ -1317,10 +1372,14 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
   function shadows(players,fx,pass,origin) {
     poses.length=0;
     const {body,gear,gloves}=actors[1];
+    const sx=origin[3]??-1.12,sz=origin[4]??.57;
+    // At low sun angles the feet can cast into the map while the projected
+    // eye is still outside. Keep a full body height plus the boot reach.
+    const margin=Math.max(21,11*Math.max(Math.abs(sx),Math.abs(sz))+5);
     for(const [i,p] of players.entries()) {
       if(!p || p.away || p.respawn)continue;
-      const u=p.x+1.12*p.y-origin[0],v=p.z-.57*p.y-origin[1];
-      if((Math.max(Math.abs(u),Math.abs(v))-21)*origin[2]>.5)continue;
+      const u=p.x-sx*p.y-origin[0],v=p.z-sz*p.y-origin[1];
+      if((Math.max(Math.abs(u),Math.abs(v))-margin)*origin[2]>.5)continue;
       const rig=poses[i]=ArenaPose.character(p,fx,i);
       parts(body,rig.body,-1,-1,pass);
       if (rig.gun.length) parts(gear[p.weapon],rig.gun,-1,-1,pass);

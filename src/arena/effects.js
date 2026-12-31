@@ -141,11 +141,15 @@ function createDebris(walker,world,sound) {
   // Sweep the full 3D path. Consume only the time up to each bounce,
   // so a slower display does not pause the case at walls and ledges.
   const face={},ray=[0,0,0];
-  function stepCase(b,remaining,now) {
+  function stepCase(b,remaining,now,lag) {
     for(let i=0;i<3 && remaining>.00001;i++) {
       const mid=b.vy-.5*GRAVITY*remaining;
       const speed=Math.hypot(b.vx,mid,b.vz);
-      if(speed<.00001)break;
+      if(speed<.00001) {
+        // A vertical arc can return to the same height across its apex.
+        b.vy-=GRAVITY*remaining;b.angle+=b.spin*remaining;
+        break;
+      }
       ray[0]=b.vx/speed;ray[1]=mid/speed;ray[2]=b.vz/speed;
       const full=speed*remaining,d=trace(walker,world,b,ray,full,.055,face);
       const t=d/speed;
@@ -157,7 +161,7 @@ function createDebris(walker,world,sound) {
       const inward=-(b.vx*nx+b.vy*ny+b.vz*nz);
       b.x+=nx*.003;b.y+=ny*.003;b.z+=nz*.003;
       if(inward<=0)continue;
-      if(b.local && !b.bounces && now-lastDrop>146) {
+      if(b.local && !b.bounces && now-lastDrop>146 && lag+remaining<.12) {
         sound.play('case',.062+Math.min(.053,inward*.0015),.74+Math.random()*.45,b);
         lastDrop=now;
       }
@@ -165,11 +169,15 @@ function createDebris(walker,world,sound) {
       const impulse=.96*inward;
       b.vx=b.vx*.62+nx*impulse;b.vy=b.vy*.62+ny*impulse;b.vz=b.vz*.62+nz*impulse;
       b.spin*=.55;b.bounces++;
-      if(ny>.75 && (inward<2.4 || b.bounces>=4)){b.settled=true;break;}
+      if(ny>.75 && (inward<2.4 || b.bounces>=4)) {
+        b.settled=true;
+        b.vx=b.vy=b.vz=b.spin=0;
+        b.angle=Math.round(b.angle/Math.PI)*Math.PI;
+        break;
+      }
     }
   }
-  function update(now,dt,players) {
-    const t=Math.min(.08333,dt*.001);
+  function update(now,_dt,players) {
     let n=0;
     for(const event of pending) {
       const {source,slot,when}=event;
@@ -181,15 +189,30 @@ function createDebris(walker,world,sound) {
     pending.length=n;
     n=0;
     for(const b of list) {
-      const age=(now-b.when)*.001;
+      // The display clamps its frame delta. Use the same clock for motion
+      // and fading, including delayed ejections and frames lost to a stall.
+      const previous=b.age||0,age=Math.max(previous,(now-b.when)*.001);
       if(age>b.life)continue;
       list[n++]=b;b.age=age;
-      if(age<=0 || b.settled)continue;
-      const step=Math.min(t,age);
-      if(b.kind==='case'||b.kind==='shell') {stepCase(b,step,now);continue;}
-      const g=b.kind==='dust'?0:GRAVITY;
-      b.x+=b.vx*step;b.y+=(b.vy-.5*g*step)*step;b.z+=b.vz*step;
-      b.vy-=g*step;b.angle+=step*b.spin;
+      if(age===previous || b.settled)continue;
+      const step=age-previous;
+      if(b.kind==='case'||b.kind==='shell') {
+        // Short sweeps follow the arc around ledges. The 1.71 s lifetime
+        // bounds catch-up, and only recent contacts should make a sound.
+        const count=Math.ceil(step*48),slice=step/count;
+        for(let i=count-1;i>=0 && !b.settled;i--)stepCase(b,slice,now,i*slice);
+        continue;
+      }
+      b.angle+=step*b.spin;
+      if(b.kind==='dust') {
+        // Air resistance dissipates the outward puff, leaving a gentle rise.
+        const drag=Math.exp(-5*step),drift=(1-drag)/5;
+        b.x+=b.vx*drift;b.y+=.98*step+(b.vy-.98)*drift;b.z+=b.vz*drift;
+        b.vx*=drag;b.vy=.98+(b.vy-.98)*drag;b.vz*=drag;
+        continue;
+      }
+      b.x+=b.vx*step;b.y+=(b.vy-.5*GRAVITY*step)*step;b.z+=b.vz*step;
+      b.vy-=GRAVITY*step;
     }
     list.length=n;
     return list;

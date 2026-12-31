@@ -4,12 +4,15 @@ const assert=require('node:assert/strict');
 const {readFileSync}=require('node:fs');
 const {runInNewContext}=require('node:vm');
 const ArenaRules=require('../src/arena/rules.js');
+const ArenaMotion=require('../src/arena/movement.js');
 
 const create=runInNewContext(readFileSync(require.resolve('../src/arena/markers.js'),'utf8')+
-  '\ncreateArenaMarkers',{ArenaRules,devicePixelRatio:2});
+  '\ncreateArenaMarkers',{ArenaRules,ArenaMotion,devicePixelRatio:2});
+const walker={floor:()=>.7};
+const terrain=(...boxes)=>({eye:10,boxes,discs:[],floors:[]});
 
 // Record CSS-space markers, keeping canvas transforms separate from the HUD.
-function hud(width,height,controls={}) {
+function hud(width,height,controls={},world) {
   const noop=()=>{},pins=[],text=[],clears=[],stack=[],fills=[],paths=[],strokes=[];
   let x=0,y=0,transform,reads=0,path=[],clips=[];
   const ctx={beginPath(){path=[];},closePath:noop,
@@ -43,11 +46,11 @@ function hud(width,height,controls={}) {
     const fx={id:0,view:players[0],zoom:1,elapsed:0,marks,...options};
     const objectives={zones:[],flags:[],badges:[],...goals};
     const teamScores=mode==='solo'?null:[0,0];
-    return markers.draw(players[0],players,fx,{mode,teamScores,objectives,tick:60},peers,quality);
+    return markers.draw(players[0],players,fx,{mode,teamScores,objectives,tick:60},peers,quality,walker,world);
   }
   const radar=(goals,supplies,marks)=>markers.radar(ctx,players[0],goals,supplies,marks);
   const bearing=(yaw,marks=[])=>markers.bearing({width:400,height:44,getContext:()=>ctx},yaw,marks,players[0]);
-  return {draw,canvas,players,pins,text,clears,fills,paths,strokes,reads:()=>reads,radar,bearing};
+  return {draw,canvas,players,peers,pins,text,clears,fills,paths,strokes,reads:()=>reads,radar,bearing};
 }
 const posts=(x,z)=>[-1,0,1].map((i,j)=>({x:x+15*i,z:z+28*i,y:0,radius:14,label:'ABC'[j],owner:-1}));
 const apart=(a,b)=>Math.abs(a.x-b.x)>=a.r+b.r || Math.abs(a.y-b.y)>=a.r+b.r;
@@ -111,8 +114,8 @@ test('notched phones reserve safe edges and the full objective line',()=>{
   }
 });
 
-test('desktop names fit, ignore rivals and inactive allies, and solo clears the full backing canvas',()=>{
-  const h=hud(1280,720);
+test('desktop names fit, ignore hidden rivals and inactive allies, and respawn clears the solo overlay',()=>{
+  const h=hud(1280,720,{},terrain([0,-22,3,1,1,0,20]));
   h.players[2].x=h.players[4].x=53;
   h.players[6].away=true;
   h.draw('teams',{});
@@ -121,11 +124,82 @@ test('desktop names fit, ignore rivals and inactive allies, and solo clears the 
   h.players[2].respawn=10;
   h.draw('teams',{});
   assert.deepEqual(h.text.map(t=>t.name),['LongPlayerName4']);
+  h.players[0].respawn=10;
   assert.equal(h.draw('solo',{}),'');
   assert.deepEqual(h.clears.at(-1),[[1,0,0,1,0,0],[0,0,1920,1080]]);
   const count=h.clears.length;
   h.draw('solo',{});
   assert.equal(h.clears.length,count);
+});
+
+for(const quality of ['3d','lite'])test(quality+' names identify visible rivals, bots and allies on desktop and phones',()=>{
+  for(const [width,height] of [[1280,720],[568,320]]) {
+    const h=hud(width,height,{},terrain());
+    h.players.length=3;
+    h.players[1].x=-15;h.players[2].x=15;
+    h.peers[1].name='Mica';h.peers[2].name='Sol';
+    for(const mode of ['teams','solo']) {
+      if(mode==='solo')h.players.forEach(p=>p.team=-1);
+      const colors=mode==='teams'?['#bce858','#ff8354','#bce858']:['#bce858','#ff8354','#91aaff'];
+      h.draw(mode,{},quality,[],{colors});
+      assert.deepEqual(h.text.map(t=>t.name),['Mica','Sol']);
+      assert.deepEqual(h.fills.map(f=>f.color),colors.slice(1));
+      assert.ok(h.text[0].x<0 && h.text[1].x>0 && h.text.every(t=>t.y<0));
+    }
+    h.players[1].away=true;h.peers[2].connected=false;
+    h.draw('solo',{},quality);
+    assert.equal(h.text.length+h.paths.length,0);
+  }
+});
+
+test('cover checks both camera and eye, and a crouch hides the tag even when its anchor clears the obstacle',()=>{
+  const h=hud(1280,720,{},terrain([0,-22,4,1,1,0,8.8]));
+  h.players.length=2;
+  h.draw('solo',{});
+  assert.equal(h.text.length,1);
+  Object.assign(h.players[1],{y:6.75,crouch:1});
+  h.draw('solo',{});
+  assert.equal(h.text.length+h.paths.length,0);
+  const view={...h.players[0],y:15,z:18,distance:19};
+  h.draw('teams',{},'3d',[],{view,third:true});
+  assert.equal(h.text.length+h.paths.length,0);
+  h.players[1].y=10;
+  h.draw('teams',{},'3d',[],{view,third:true});
+  assert.equal(h.text.length,1);
+  const low={...view,y:6};
+  h.draw('solo',{},'3d',[],{view:low,third:true});
+  assert.equal(h.text.length+h.paths.length,0);
+});
+
+test('a near player wins a crowded anchor and distant or offscreen players stay hidden',()=>{
+  const h=hud(1280,720,{},terrain());
+  h.players[1].z=-104;
+  h.players[2].z=-90;
+  h.players[3].z=45;
+  h.players[4].x=-170;
+  h.players[5].respawn=2;
+  h.players[6].z=-350;
+  h.players[7].hp=0;
+  h.draw('solo',{});
+  assert.deepEqual(h.text.map(t=>t.name),['LongPlayerName2']);
+  assert.ok(h.text[0].y<-24);
+  h.players[0].yaw=Math.PI;
+  h.draw('solo',{});
+  assert.deepEqual(h.text.map(t=>t.name),['LongPlayerName3']);
+});
+
+test('duplicate long names keep distinct seat numbers on mobile and update after a replacement',()=>{
+  const h=hud(740,360,{},terrain());
+  h.players.length=3;
+  h.players[1].x=-19;h.players[2].x=19;
+  h.peers[1].name=h.peers[2].name='WildernessPlayer';
+  h.draw('solo',{});
+  assert.match(h.text[0].name,/… #2$/);
+  assert.match(h.text[1].name,/… #3$/);
+  h.peers[1].name='Kite';
+  h.draw('solo',{});
+  assert.equal(h.text[0].name,'Kite');
+  assert.match(h.text[1].name,/…$/);
 });
 
 test('capture status, dropped flags and piled badges match the action available',()=>{
@@ -204,6 +278,24 @@ const round={x:0,y:0,radius:.18,square:false,amount:1,peripheral:1};
 const pings=h=>h.fills.filter(f=>f.color==='#7feaff');
 const near=(a,b)=>assert.ok(Math.abs(a-b)<.002,`${a} should be near ${b}`);
 for(const quality of ['lite','3d']) {
+  test(quality+' a scoped name follows a distant target and clears immediately behind the sight housing',()=>{
+    const h=hud(1280,720,{},terrain()),f=720*(quality==='lite'?.675:.6975);
+    h.players.length=2;
+    h.peers[1].name='Mica';
+    h.players[1].z=-260;
+    h.draw('solo',{},quality);
+    assert.equal(h.text.length,0);
+    const options={zoom:2,optic:round};
+    h.draw('solo',{},quality,[],options);
+    assert.deepEqual(h.text.map(t=>t.name),['Mica']);
+    h.players[1].x=86*260/f;
+    h.draw('solo',{},quality,[],options);
+    assert.equal(h.text.length+h.paths.length,0);
+    assert.equal(h.clears.length,1);
+    h.draw('solo',{},quality,[],options);
+    assert.equal(h.clears.length,1);
+  });
+
   test(`${quality} pings follow the two views and disappear in the blind band and housing`,()=>{
     const h=hud(1280,720),f=720*(quality==='lite'?.675:.6975);
     h.players.length=1;
@@ -249,7 +341,7 @@ test('the rim hides only the optional distance and unplaceable labels reserve no
 });
 
 test('ally arrows and badge pins follow the same aperture without names crossing its rim',()=>{
-  const h=hud(1280,720),k=100/(720*.675);
+  const h=hud(1280,720,{},terrain([0,-22,.5,1,1,0,20])),k=100/(720*.675);
   for(const [i,x] of [[2,45],[4,85],[6,240]])Object.assign(h.players[i],{x:k*x,y:7.67,z:-100});
   const badges=[35,95,225].map(x=>({x:-x*k,y:6.6,z:-100,team:1}));
   h.draw('collect',{badges},'lite',[],{zoom:2,optic:round});

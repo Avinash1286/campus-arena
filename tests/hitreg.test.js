@@ -156,3 +156,47 @@ test('rewound rivals continue moving while the projectile travels',()=>{
   assert.equal(shoot(true),100-WEAPONS[0].critical);
   assert.equal(shoot(false),100);
 });
+
+test('a travelling round meets a crossing player at the instant of contact, including rewind and replay',()=>{
+  function crossing(x,sign,lag,world=court) {
+    const d=createDuel(world,null,[0,1],'solo',[3]);
+    const [shooter,rival]=d.peek();
+    shooter.ads=1;
+    // At the start of segment two the rival is 7 units ahead of the
+    // round. Only about 0.10 of their 0.77-unit stride has elapsed at impact.
+    Object.assign(rival,{x:x-sign*2*46/TICK_RATE,vx:sign*46,
+      z:shooter.z-WEAPONS[3].speed/TICK_RATE-7});
+    const move={forward:1,sprint:true,yaw:sign*Math.PI/2};
+    for(let i=0;i<=lag;i++)d.step([{aim:true},move]);
+    d.step([{aim:true,fire:true,viewTick:d.status().tick+1-lag},move]);
+    const saved=d.checkpoint();
+    assert.equal(saved.flights.length,1);
+    const replay=createDuel(world,structuredClone(saved));
+    d.step([null,move]);
+    replay.step([null,move]);
+    assert.deepEqual(replay.snapshot(),d.snapshot());
+    return d.snapshot();
+  }
+  for(const lag of [0,1,REWIND]) {
+    const leaving=crossing(.5,1,lag);
+    assert.equal(leaving.players[1].hp,0);
+    assert.equal(leaving.events.at(-1).critical,true);
+    const entering=crossing(1.4,-1,lag);
+    assert.equal(entering.players[1].hp,100);
+  }
+  // An intervening wall is still traced on the original world-space ray.
+  const blocked=crossing(.5,1,0,{...court,boxes:[[0,-15,10,.01,1,0,20]]});
+  assert.equal(blocked.players[1].hp,100);
+  assert.deepEqual(blocked.events.at(-1).hits,[]);
+  assert.equal(blocked.events.at(-1).end[2],-15);
+});
+
+test('a changing crouch keeps feet planted and moves the head with the eye line',()=>{
+  const standing={x:0,z:0,y:10.7,crouch:0},crouching={...standing,y:10.7-.13*3.25,crouch:.13};
+  const hit=(y,a,b)=>closest(court,{x:0,y,z:20},[0,0,-1],[b],-1,40,-1,[a],1/40);
+  for(const [a,b] of [[standing,crouching],[crouching,standing]]) {
+    assert.equal(hit(.72,a,b).id,0);
+    assert.equal(hit(11.32,a,b).critical,true);
+    assert.equal(hit(11.55,a,b).id,-1);
+  }
+});

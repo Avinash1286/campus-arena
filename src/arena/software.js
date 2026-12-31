@@ -1,5 +1,82 @@
 'use strict';
 
+// The original texture atlas is baked at midday. Use the same sun directions
+// and sky colours as the 3D renderer for the other four conditions. The lift
+// in the darker channels keeps surface detail visible in shadow.
+const liteDaylight=(()=>{
+  const profiles={
+    morning: {sun:[1.9,.63],rim:[252,214,181],dome:[69,143,212],
+      gain:[1.1,.95,.82],lift:[0,5,16],cloud:[252,235,220],haze:1.65,shade:93},
+    overcast:{sun:[.25,.36],rim:[209,219,227],dome:[107,133,158],
+      gain:[.78,.83,.89],lift:[19,22,24],cloud:[201,210,218],haze:2.35,shade:36},
+    golden:  {sun:[-3.4,-1.03],rim:[255,166,99],dome:[69,84,150],
+      gain:[1.14,.79,.55],lift:[4,4,18],cloud:[251,176,124],haze:1.8,shade:109},
+    night:   {sun:[.67,-.74],rim:[48,66,99],dome:[6,13,33],
+      gain:[.32,.43,.58],lift:[3,8,17],cloud:[51,67,103],haze:2.1,shade:58}
+  };
+  for(const [key,light] of Object.entries(profiles)) {
+    // Three small lookup tables are shared with the software rasterizer.
+    const table=light.table=new Uint8ClampedArray(768);
+    for(let c=0;c<3;c++)for(let v=0;v<256;v++)
+      table[c*256+v]=v*light.gain[c]+light.lift[c];
+    light.night=key==='night';
+    light.cloudy=key==='overcast';
+    light.angle=Math.atan2(-light.sun[0],-light.sun[1]);
+  }
+  return ()=>{
+    const key=globalThis.ArenaDaylight?.current;
+    return Object.hasOwn(profiles,key)?profiles[key]:null;
+  };
+})();
+
+// The panorama is indexed by azimuth and sine of elevation. Retain the
+// existing cloud and mountain detail and place the light in world space.
+// Rebuild it only when the preset changes, never while panning.
+function lightPanorama(pixels,light) {
+  const {sun:[x,z],rim,dome,cloud,night,cloudy}=light;
+  const {min,max,imul}=Math;
+  const inv=1/Math.hypot(x,1,z),azimuth=new Float32Array(2048);
+  for(let col=0;col<2048;col++) {
+    const a=(col/1024-1)*Math.PI;
+    azimuth[col]=(x*Math.sin(a)-z*Math.cos(a))*inv;
+  }
+  for(let row=0,k=0;row<512;row++) {
+    const v=max(0,1-row/510),arc=Math.sqrt(1-v*v);
+    const t=min(1,v*1.3)**.55,clear=255-195*t;
+    const cloudScale=1/max(28,255-clear),valley=min(1,max(0,(.19-v)*13));
+    const r=rim[0]+t*(dome[0]-rim[0]),g=rim[1]+t*(dome[1]-rim[1]),b=rim[2]+t*(dome[2]-rim[2]);
+    for(let col=0;col<2048;col++,k+=4) {
+      // Mountain silhouettes are cooler than the sky at low elevations.
+      // Fade the mask continuously at compressed texture edges.
+      const hill=valley*min(1,max(0,(198-pixels[k+1])*.02));
+      const cover=min(1,max(0,(pixels[k]-clear)*cloudScale));
+      const gap=max(0,1-v*inv-arc*azimuth[col]);
+      const halo=cloudy?0:(night?51:92)/(1+gap*83)+(gap<.00024?220:0);
+      // Only the brightest stars survive thin cloud. Seed in panorama space
+      // so distant lights stay in place while the camera moves.
+      const star=night && v>.16 && ((imul((k>>2)^(k>>9),0x9e3779b1)>>>16)<36)?(1-cover)*123:0;
+      pixels[k]=(r+(cloud[0]-r)*cover+halo+star)*(1-hill)+rim[0]*.43*hill;
+      pixels[k+1]=(g+(cloud[1]-g)*cover+halo*(night?1.1:.82)+star)*(1-hill)+rim[1]*.58*hill;
+      pixels[k+2]=(b+(cloud[2]-b)*cover+halo*(night?1.3:.52)+star)*(1-hill)+rim[2]*.70*hill;
+    }
+  }
+}
+
+// A single low-resolution light map keeps night shading independent of the
+// lamp count. The lamp locations follow the full campus renderer.
+function liteLampMap(map) {
+  map.fill(0);
+  for(const [x,z] of [[686,860],[491,508],[811,423],[879,342],[884,332],[1124,714],
+    [1252,482],[1261,463],[1269,444],[1277,429],[712,857],[734,855],[749,837],
+    [497,448],[805,430],[859,381],[1004,202],[1210,537],[912,217],[631,599],[1174,370],[1282,356]]) {
+    for(let j=(z>>1)-19;j<=(z>>1)+19;j++)for(let i=(x>>1)-19;i<=(x>>1)+19;i++) {
+      const d=Math.max(0,1-((i*2-x)**2+(j*2-z)**2)/1444);
+      const index=j*768+i;
+      map[index]=Math.min(206,map[index]+d*d*d*172);
+    }
+  }
+}
+
 // Low-memory software view for browsers without hardware WebGL. The build
 // supplies a reduced, lit mesh from the same model. The original prism view
 // remains available if the browser does not support the WebAssembly module.
@@ -26,17 +103,20 @@ async function createSoftwareView(walker) {
   if(tag!==0x31534c41 || bytes.byteLength!==(16+batches*32+count*24))throw Error('Invalid software mesh');
   // The draw loop trusts each batch's first triangle and length.
   const chunks=new Float32Array(bytes,16,batches*8);
+  const ranges=new Float32Array(batches);
   let next=0;
   for(let i=0;i<chunks.length;i+=8) {
     const size=chunks[i+1];
     if(chunks[i]!==next || !Number.isInteger(size) || size<1)throw Error('Invalid software batch');
+    ranges[i/8]=chunks[i+6];
     next+=size;
   }
   if(next!==count)throw Error('Incomplete software mesh');
   const renderer=instance.exports;
   const maxPixels=1024*600,capacity=72,tileSize=192*192*4;
   const map=65536,tris=map+batches*32,floor=tris+count*24,sky=floor+2560*1024*4;
-  const frame=sky+2048*512*4,tiles=frame+8*maxPixels;
+  const palette=sky+2048*512*4,lamps=palette+768;
+  const frame=lamps+768*512,tiles=frame+8*maxPixels;
   let heap,imageData=null,previous=null,cached=false,backup=null;
   function reserve(end) {
     const memory=renderer.memory;
@@ -53,19 +133,51 @@ async function createSoftwareView(walker) {
   renderer.prepare(floor,tris,count);
   // Reuse the packed mesh's scratch space. Copy one decoded texture at a
   // time so neither ImageData needs to survive the other canvas readback.
-  function upload(img,offset) {
+  function upload(img,offset,light) {
     const surface=document.createElement('canvas');
     const width=surface.width=img.naturalWidth,height=surface.height=img.naturalHeight;
     const g=surface.getContext('2d',{willReadFrequently:true});
     g.drawImage(img,0,0);
-    heap.set(g.getImageData(0,0,width,height).data,offset);
+    const data=g.getImageData(0,0,width,height).data;
+    if(light)lightPanorama(data,light);
+    heap.set(data,offset);
     surface.width=1;
   }
-  upload(ground,floor);upload(ridge,sky);
-  let width=0,height=0;
-  function begin(eye,w,h,f,S,C,U,V) {
+  upload(ground,floor);
+  let lighting,hasLamps=false;
+  function relight(light) {
+    lighting=light;
+    previous=null;
+    upload(ridge,sky,light);
+    if(light)heap.set(light.table,palette);
+    if(light?.night && !hasLamps) {
+      liteLampMap(heap.subarray(lamps,frame));
+      hasLamps=true;
+    }
+    const rim=light?.rim;
+    renderer.daylight?.(light?palette:0,light?.night?lamps:0,
+      rim?rim[0]|rim[1]<<8|rim[2]<<16:0,light?.haze??1,light?.shade??100,
+      -(light?.sun[0]??-1.12),-(light?.sun[1]??.57));
+  }
+  relight(liteDaylight());
+  let width=0,height=0,compact=false;
+  function begin(eye,w,h,f,S,C,U,V,reduceDetail=false) {
     if(!Number.isInteger(w) || !Number.isInteger(h) || w<1 || h<1 || w*h>maxPixels)
       throw Error('Invalid software framebuffer dimensions');
+    const light=liteDaylight();
+    if(light!==lighting)relight(light);
+    // Reducing pixels alone cannot reduce triangle setup. On slow phones
+    // shorten the three smallest detail tiers from lite.py, leaving the
+    // larger faces (buildings and cover) at their full draw distances.
+    if(compact!==reduceDetail) {
+      const table=new Float32Array(heap.buffer,map,batches*8);
+      for(let i=0;i<batches;i++) {
+        const reach=ranges[i];
+        if(reach<=156)table[8*i+6]=reduceDetail?reach*.55:reach;
+      }
+      compact=reduceDetail;
+      previous=null;
+    }
     if(w!==width || h!==height) {
       width=w;height=h;
       imageData=previous=backup=null;

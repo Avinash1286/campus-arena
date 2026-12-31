@@ -2,8 +2,9 @@
 
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {createDuel,layout,closest,PROTECT,rules,FRAG_REACH,stepGrenade}=require('../server/duel.js');
-const {direction}=require('../src/arena/movement.js');
+const {createDuel,layout,PROTECT,rules,FRAG_REACH,stepGrenade}=require('../server/duel.js');
+const {direction,trace,camera}=require('../src/arena/movement.js');
+const {exitYaw}=require('../src/arena/spawns.js');
 const world=require('../dist/arena/world.json');
 const {walker,cx,cz,spawns,pads}=layout(world);
 const roster=[0,1,2,3,4,5,6,7];
@@ -33,7 +34,17 @@ function checkGround(p,label) {
   }
 }
 
-test('seed zero preserves opening positions, other seeds vary duel lanes and squad formations',()=>{
+function assertHidden(from,to,label) {
+  const dx=to.x-from.x,dz=to.z-from.z,span=Math.hypot(dx,dz);
+  for(const [height,width] of [[0,0],[.75,0],[-3,0],[-5,0],[-2,1.5],[-2,-1.5]]) {
+    const x=dx-dz*width/span,y=to.y+height-from.y,z=dz+dx*width/span;
+    const d=Math.hypot(x,y,z);
+    assert.ok(trace(walker,world,from,[x/d,y/d,z/d],d)<d-.05,
+      label+' exposes a rival at height '+height+', offset '+width);
+  }
+}
+
+test('seed zero preserves opening positions, other seeds vary covered duel and squad starts',()=>{
   assert.deepEqual(offsets(gameFor('solo',0)),[
     [0,40],[0,-40],[40,0],[-40,0],[32,24],[-32,-24],[32,-24],[-32,24]
   ]);
@@ -50,10 +61,7 @@ test('seed zero preserves opening positions, other seeds vary duel lanes and squ
         const label=`${mode} seed ${seed} seat ${i}`;
         checkGround(p,label);
         for(const other of players.slice(0,i))assert.ok(distance(p,other)>=12,label);
-        if(ids.length===2) {
-          const hit=closest(world,p,direction(p.yaw,p.pitch),players,i);
-          assert.equal(hit.id,1-i,`duel lane obstructed or facing away, ${label}`);
-        }
+        if(ids.length===2)assertHidden(p,players[1-i],label);
         if(mode==='flags') {
           assert.ok(distance(p,game.markers.flags[p.team])<distance(p,game.markers.flags[1-p.team]),label);
           for(const flag of game.markers.flags)assert.ok(distance(p,flag)>8,label);
@@ -68,6 +76,7 @@ test('seed zero preserves opening positions, other seeds vary duel lanes and squ
 test('eight simultaneous returns reserve separate safe spots and avoid recent positions in every mode',()=>{
   for(const {key} of rules.MODES) {
     const game=gameFor(key),visited=roster.map(()=>new Set());
+    const area=spawns.area(game.snapshot().area);
     for(let round=0;round<6;round++) {
       const before=game.snapshot().players;
       returning(game);
@@ -79,8 +88,7 @@ test('eight simultaneous returns reserve separate safe spots and avoid recent po
         assert.deepEqual([p.hp,p.respawn,p.protection,p.deaths],[100,0,PROTECT,round+1],label);
         assert.ok(distance(p,before[i])>=14,`returned to death site ${label}`);
         for(const q of players.slice(0,i))assert.ok(distance(p,q)>=12,`crowded return ${label}`);
-        // Orient only after every seat has a new location. A later seat's
-        // previous coordinates could otherwise look like the closest rival.
+        // Face a navigable way out without pointing at the nearest rival.
         const rivals=players.filter(q=>q!==p && (p.team<0 || q.team!==p.team));
         const nearest=Math.min(...rivals.map(q=>distance(p,q)));
         assert.ok(nearest>=24,`enemy too close ${label}`);
@@ -90,11 +98,7 @@ test('eight simultaneous returns reserve separate safe spots and avoid recent po
             if(!walker.clearAtLeast([p.x+dx*d,p.z+dz*d],.23))return false;
           return true;
         };
-        const rival=rivals.find(q=>distance(p,q)===nearest);
-        if(clear((rival.x-p.x)/nearest,(rival.z-p.z)/nearest,14)) {
-          assert.ok(Math.hypot(p.x+dx*nearest-rival.x,p.z+dz*nearest-rival.z)<1e-6,
-            `turned away from an open route ${label}`);
-        }
+        assert.equal(p.yaw,exitYaw(layout(world),p,area),label);
         assert.ok(clear(dx,dz,10),`facing directly into cover ${label}`);
         for(const zone of game.markers.zones)assert.ok(distance(p,zone)>=zone.radius+2,label);
         for(const flag of game.markers.flags)assert.ok(distance(p,flag)>=10,label);
@@ -143,7 +147,7 @@ test('checkpoint replay preserves the seed, recent placements and pending simult
   }
 });
 
-test('all campus openings have working sightlines, balanced sides and reachable pickups',()=>{
+test('every campus opening is concealed, balanced and connected to the action',()=>{
   const {plan,nav}=spawns;
   const {distances}=require('../src/arena/navigation');
   assert.ok(plan && plan.sites.length>9000 && plan.areas.length>600);
@@ -161,26 +165,39 @@ test('all campus openings have working sightlines, balanced sides and reachable 
       const seed=n || count,label=mode+' opening '+n;
       const area=spawns.area(first+n),game=gameFor(mode,seed),players=game.peek();
       assert.equal(game.snapshot().area,first+n);
-      const {starts,cases,goals}=plan.areas[first+n];
+      const {starts,cases,goals,focus}=plan.areas[first+n];
       assert.equal(new Set([...starts,...cases,...goals]).size,16+goals.length,label);
       for(const cell of [...cases,...goals])assert.ok(connected[cell]<65535,label);
       const [a,b]=players;
-      const lane=[a,b];
-      for(const [i,p] of lane.entries()){
-        const hit=closest(world,p,direction(p.yaw,p.pitch),lane,i);
-        assert.equal(hit.id,1-i,label);
-        assert.ok(hit.critical,label);
-      }
+      assert.ok(connected[focus]<65535,label+' missing neutral meeting area');
+      const walk=distances(nav,area,150);
+      assert.ok(distance(a,b)>=165,label+' duel starts too close');
       sectors.add(Math.floor(a.x/100)+','+Math.floor(a.z/100));
       for(const [i,p] of players.entries()){
         assert.equal(p.y,walker.floor([p.x,p.z])+world.eye,label);
         assert.ok(walker.clearAtLeast([p.x,p.z],1.5),label);
+        const steps=walk[starts[i]];
+        assert.ok(steps>=30 && steps<=(mode==='solo'?150:76),label+' unreachable approach');
+        assert.equal(p.yaw,exitYaw(layout(world),p,area),label+' unexpected exit');
+        if(mode!=='solo' && i%2)
+          assert.ok(Math.abs(steps-walk[starts[i-1]])<=7,label+' uneven sprint to meeting area');
+        const cam=camera(walker,world,p,true);
+        for(const q of players) {
+          if(q===p || p.team>=0 && p.team===q.team)continue;
+          assertHidden(p,q,label+' from seat '+i);
+          const x=q.x-cam.x,z=q.z-cam.z;
+          if((x*Math.sin(cam.yaw)-z*Math.cos(cam.yaw))<Math.hypot(x,z)*Math.SQRT1_2)continue;
+          for(const y of [q.y-cam.y,q.y-cam.y-3]) {
+            const d=Math.hypot(x,y,z);
+            assert.ok(trace(walker,world,cam,[x/d,y/d,z/d],d)<d-.05,label+' third-person exposure');
+          }
+        }
         for(let d=2;d<=14;d+=2) {
           const ahead=[p.x+Math.sin(p.yaw)*d,p.z-Math.cos(p.yaw)*d];
           assert.ok(walker.clearAtLeast(ahead,.23),label+' faces a wall at seat '+i);
         }
         for(const q of players.slice(0,i)){
-          const limit=mode==='solo'?40:p.team===q.team?16:62;
+          const limit=mode==='solo'?84:p.team===q.team?18:104;
           assert.ok(distance(p,q)>=limit,label);
         }
         if(mode==='flags')assert.ok(distance(p,area.goals[p.team])<distance(p,area.goals[1-p.team]),label);
@@ -248,7 +265,9 @@ test('consecutive deaths change approach and follow the action outside the court
       const p=game.peek()[0];
       const at=cell(spawns.nav,p);
       assert.ok(!recent.has(at),'a recently used point was repeated');
-      assert.ok(field[at]*step<300,'return too far from the action');
+      const walk=field[at]*step;
+      assert.ok(walk<=424,'return too far from the action');
+      if(walk>=300)assertHidden(enemy,p,'longer routes must buy real cover');
       assert.ok(distance(p,enemy)>=38);
       sectors.add(Math.floor(p.x/100)+','+Math.floor(p.z/100));
       recent.add(at);

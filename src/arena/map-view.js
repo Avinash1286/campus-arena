@@ -4,8 +4,9 @@
 // collision shapes used for tagging. No model download or GPU required.
 function createMapView(canvas, world, walker, roam=false) {
   const screen = canvas.getContext('2d', {alpha:false,willReadFrequently:true});
-  let g=screen,glass,lens;
-  const solids = [...world.boxes.slice(0,world.boxes.length-world.outline.length), ...world.discs, ...world.floors].map(shape => {
+  let g=screen,glass,lens,solids;
+  // Only the canvas fallback needs the extra prism geometry.
+  function solid(shape) {
     const [x,z,w,d=w,c=1,s=0] = shape;
     const corner = (u,v) => [x+c*u-s*v, z+s*u+c*v];
     const top = ArenaMotion.arenaBlockTop(walker, world, shape);
@@ -16,9 +17,18 @@ function createMapView(canvas, world, walker, roam=false) {
       base: Math.min(.7, walker.floor(shape), top),
       hoop: shape.length===3 && x===361 && (z===363 || z===529),
       building: shape.length === 6 && Math.min(w,d) >= 8, step: shape.length === 7};
-  });
-  let W,H,f,S,C,U,V,eye;
-  const baseBudget=304000;
+  }
+  let W,H,f,S,C,U,V,eye,light;
+  const colors=new Map();
+  function surface(color) {
+    if(!light || color[0]!=='#' || color.length!==7)return color;
+    if(colors.has(color))return colors.get(color);
+    const rgb=parseInt(color.slice(1),16),lut=light.table;
+    const lit='rgb('+lut[rgb>>16]+','+lut[256+((rgb>>8)&255)]+','+lut[512+(rgb&255)]+')';
+    colors.set(color,lit);
+    return lit;
+  }
+  const baseBudget=304000,normalFloor=121000;
   let pixelBudget=baseBudget,cost=8,slow=0,fast=0;
 
   function project(x,y,z,out=[]) {
@@ -40,14 +50,21 @@ function createMapView(canvas, world, walker, roam=false) {
       if (b[2] >= .45) g.lineTo(b[0]/b[2], b[1]/b[2]);
       a=b;
     }
-    g.fillStyle=color; g.fill();
+    g.fillStyle=surface(color); g.fill();
   }
 
   function ground() {
     const horizon=f*U/V;
     const sky=g.createLinearGradient(0,horizon-H*.65,0,horizon);
-    sky.addColorStop(0,'#388ea8'); sky.addColorStop(1,'#fef6d3');
+    sky.addColorStop(0,light?'rgb('+light.dome+')':'#388ea8');
+    sky.addColorStop(1,light?'rgb('+light.rim+')':'#fef6d3');
     g.fillStyle=sky; g.fillRect(-W/2,-H/2,W,H);
+    if(light && !light.cloudy) {
+      const [x,z]=light.sun;
+      const [a,b,d]=project(eye.x+x,eye.y+1,eye.z+z);
+      if(d>.1)glow(a/d,b/d,Math.min(H*.4,f*.18*Math.hypot(x,1,z)/d),
+        light.night?'#a1c2ff':'#ffdf9d',.92);
+    }
     // Two wrapping ridgelines above the skyline of the valley.
     for (const layer of [0,1]) {
       g.beginPath(); g.moveTo(-W/2,horizon);
@@ -56,10 +73,10 @@ function createMapView(canvas, world, walker, roam=false) {
         g.lineTo(x,horizon-f*(.14-layer*.055+.04*Math.sin(6*a)+.018*Math.cos(23*a)));
       }
       g.lineTo(W/2,horizon);
-      g.fillStyle=layer?'#93b6ac':'#b9cbbd'; g.fill();
+      g.fillStyle=surface(layer?'#93b6ac':'#b9cbbd'); g.fill();
     }
     const floor=g.createLinearGradient(0,horizon,0,horizon+H*.5);
-    floor.addColorStop(0,'#95b7a2'); floor.addColorStop(1,'#587968');
+    floor.addColorStop(0,surface('#95b7a2')); floor.addColorStop(1,surface('#587968'));
     g.fillStyle=floor; g.fillRect(-W/2,horizon,W,H/2-horizon);
     let plane=.7;
     const floorPoint=(x,z)=>project(x, Math.min(plane,eye.y-1), z);
@@ -99,7 +116,7 @@ function createMapView(canvas, world, walker, roam=false) {
       const j=(i+1)%points.length, [x,z]=points[i], [bx,bz]=points[j];
       const dx=bx-x,dz=bz-z;
       if ((eye.x-x)*dz <= (eye.z-z)*dx) continue;
-      const sun=dx-dz>0;
+      const sun=light?dz*light.sun[0]-dx*light.sun[1]>0:dx-dz>0;
       const wall = building ? (sun?'#ea956b':'#ab5749') :
         step ? '#798780' : (sun?'#42666a':'#244750');
       face(wall,[project(x,base,z),project(bx,base,bz),roof[j],roof[i]]);
@@ -114,7 +131,8 @@ function createMapView(canvas, world, walker, roam=false) {
           // Merge tiny distant windows into one band on slower devices.
           const bays=block.dist>180*180 ? 1 : Math.ceil(width / 10);
           for (let k=0;k<bays;k++) {
-            strip(sun?'#27565a':'#173b43',y,7,(k+.14)/bays,(k+.87)/bays);
+            const lamp=light?.night && Math.floor(Math.abs(x+z)+k*3+y)%5<2;
+            strip(lamp?'rgb(237,180,106)':sun?'#27565a':'#173b43',y,7,(k+.14)/bays,(k+.87)/bays);
           }
           strip(sun?'#ffdbb4':'#d99972',y-1,1);
         }
@@ -181,7 +199,7 @@ function createMapView(canvas, world, walker, roam=false) {
     return playersAtlas;
   }
   let atlas=playerSheet(roam);
-  let software,poseIndex=0;
+  let software,poseIndex=0,scratch;
   const ready=Promise.all([atlas.decode(),gear?.decode(),
     createSoftwareView(walker).then(view=>{software=view;canvas.dataset.renderer=view?'depth':'canvas';})
       .catch(error=>{canvas.dataset.renderer='canvas';console.warn('Using basic canvas view',error);})
@@ -193,17 +211,27 @@ function createMapView(canvas, world, walker, roam=false) {
   function tile(col,row,tone) {
     const key=(atlas===unarmed?'r':'')+col+':'+row+tone;
     if(cache.has(key))return cache.get(key);
-    const tile=document.createElement('canvas'),size=tile.width=tile.height=192;
+    // WASM copies the tinted bytes into its own cache. Reuse the same
+    // readback canvas there, replacing transparent pixels as well.
+    const tile=scratch || document.createElement('canvas'),size=192;
+    if(!scratch)tile.width=tile.height=size;
     const ctx=tile.getContext('2d',{willReadFrequently:true});
+    if(software && !scratch) {
+      scratch=tile;
+      ctx.globalCompositeOperation='copy';
+    }
     ctx.drawImage(atlas,col*size,row*size,size,size,0,0,size,size);
     const pixels=ctx.getImageData(0,0,size,size);
     const paint=ModelSpace.hex(tone.slice(1)),a=pixels.data;
     for(let j=0;j<a.length;j+=4) {
       if(!a[j+3]) continue;
       const f=(a[j]+a[j+2])*.5,lum=f-a[j+1];
-      if(lum<24 || Math.abs(a[j]-a[j+2])>59) continue;
-      const white=a[j+1]*.46;
-      for(let k=0;k<3;k++) a[j+k]=white+paint[k]*(f-white)*1.083;
+      if(lum>=24 && Math.abs(a[j]-a[j+2])<=59) {
+        const white=a[j+1]*.46;
+        for(let k=0;k<3;k++) a[j+k]=white+paint[k]*(f-white)*1.083;
+      }
+      // Use a weaker response than the world so team colours remain distinct.
+      if(light)for(let k=0;k<3;k++)a[j+k]=.45*a[j+k]+.55*light.table[256*k+a[j+k]];
     }
     let sprite;
     if(software) sprite=software.pose(poseIndex++%72,pixels.data);
@@ -232,6 +260,10 @@ function createMapView(canvas, world, walker, roam=false) {
     const floor=p.y-10+3.25*p.crouch;
     const [x,y,d]=project(p.x,floor+5.6,p.z);
     if(d<=.45 || !atlasReady) return;
+    // Skip atlas readback and tinting when the entire sprite is outside.
+    // Shadows and muzzle flashes have their own visibility checks.
+    if(software && i!==fx.id &&
+        (Math.abs(x)>W*.5*d+6.68*f || Math.abs(y)>H*.5*d+6.68*f))return;
     const dx=p.x-eye.x,dz=p.z-eye.z;
     const angle=p.yaw-Math.atan2(dx,-dz);
     const direction=i===fx.id?0:(Math.round(angle*4/Math.PI)+16)%8;
@@ -438,10 +470,10 @@ function createMapView(canvas, world, walker, roam=false) {
     const me=eye;
     g.setTransform(1,0,0,1,W/2,H/2);
     if(software) {
-      software.begin(me,W,H,f,S,C,U,V);
+      software.begin(me,W,H,f,S,C,U,V,!!(fx.mobile && fx.low && pixelBudget<=normalFloor));
       if(atlasReady)for(const [i,p] of players.entries()) {
         if(!p || p.respawn || p.away || (p.x-eye.x)**2+(p.z-eye.z)**2>165*165)continue;
-        const direction=(Math.round((p.yaw-2.04)*4/Math.PI)+16)%8;
+        const direction=(Math.round((p.yaw-(light?.angle??2.04))*4/Math.PI)+16)%8;
         const profile=tile(direction,rowOf(p,fx.steps[i]),fx.colors[i]);
         const ground=walker.floor([p.x,p.z]);
         software.shadow(profile,p.x,ground,p.z,Math.min(0,ground-(p.y-10+3.25*p.crouch))*14.37);
@@ -509,18 +541,22 @@ function createMapView(canvas, world, walker, roam=false) {
       flare.addColorStop(0,'#ffa14200');flare.addColorStop(1,'#ffa14299');
       g.save();g.globalAlpha=k;g.fillStyle=flare;g.fillRect(-r,-r,r*2,r*2);g.restore();
     }
-    const shade=g.createRadialGradient(0,0,r*.6,0,0,r);
-    shade.addColorStop(0,'#00141b00');shade.addColorStop(.81,'#0955631b');
-    shade.addColorStop(1,'#07192266');
-    g.fillStyle=shade;g.fillRect(-r,-r,2*r,2*r);
+    if(!fx.mobile || !fx.low) {
+      const shade=g.createRadialGradient(0,0,r*.6,0,0,r);
+      shade.addColorStop(0,'#00141b00');shade.addColorStop(.81,'#0955631b');
+      shade.addColorStop(1,'#07192266');
+      g.fillStyle=shade;g.fillRect(-r,-r,2*r,2*r);
+    }
     g.restore();
   }
 
   function draw(self,players,fx) {
     const started=performance.now();
-    const k=Math.min(1,1024/canvas.clientWidth,600/canvas.clientHeight,
-      Math.sqrt(pixelBudget/Math.max(1,canvas.clientWidth*canvas.clientHeight)));
-    W=Math.max(1,Math.round(canvas.clientWidth*k)); H=Math.max(1,Math.round(canvas.clientHeight*k));
+    const next=typeof liteDaylight==='function'?liteDaylight():null;
+    if(light!==next){light=next;cache.clear();colors.clear();}
+    const w=canvas.clientWidth,h=canvas.clientHeight;
+    const k=Math.min(1,1024/w,600/h,Math.sqrt(pixelBudget/Math.max(1,w*h)));
+    W=Math.max(1,Math.round(w*k)); H=Math.max(1,Math.round(h*k));
     if (canvas.width!==W || canvas.height!==H) { canvas.width=W; canvas.height=H; }
     atlas=playerSheet(fx.roam??roam);
     atlasReady=atlas.naturalWidth && atlas.complete!==false;
@@ -535,13 +571,29 @@ function createMapView(canvas, world, walker, roam=false) {
     // Change the internal drawing buffer only. HUD and input coordinates
     // stay at native CSS size while a slower browser finds a stable budget.
     cost+=.10*(Math.min(60,performance.now()-started)-cost);
-    slow=cost>12.5?slow+1:Math.max(0,slow-1);
-    fast=cost<6.4?fast+1:0;
-    if(slow>=12) {pixelBudget=Math.max(121000,pixelBudget*.76);slow=fast=0;}
-    if(fast>=300) {pixelBudget=Math.min(590000,pixelBudget*1.18);slow=fast=0;}
+    // A phone can miss frames even when rendering alone takes less than
+    // 12 ms. Only go below the usual floor after sustained frame pressure.
+    const strained=fx.mobile && fx.low;
+    const recovering=fx.mobile && !fx.low && pixelBudget<normalFloor;
+    slow=cost>(strained?8:12.5)?slow+1:Math.max(0,slow-1);
+    fast=!strained && cost<(recovering?12:6.4)?fast+1:0;
+    // At 15 FPS, waiting twelve frames at each budget can cost almost a
+    // whole fight. Start from the actual framebuffer size on small screens.
+    const overloaded=strained && cost>24;
+    if(slow>=(overloaded?6:12)) {
+      const floor=strained?78000:Math.min(pixelBudget,normalFloor);
+      pixelBudget=Math.max(floor,overloaded?Math.min(pixelBudget,W*H)*.62:pixelBudget*.76);
+      slow=fast=0;
+    }
+    if(fast>=(recovering?90:300)) {
+      pixelBudget=Math.min(recovering?normalFloor:590000,pixelBudget*1.18);
+      slow=fast=0;
+    }
   }
   function basic(players,fx,me) {
     ground();
+    solids ??= [...world.boxes.slice(0,world.boxes.length-world.outline.length),
+      ...world.discs, ...world.floors].map(solid);
     const visible=[];
     for (const b of solids) {
       const dx=b.x-me.x,dz=b.z-me.z,forward=dx*S-dz*C;
@@ -566,5 +618,5 @@ function createMapView(canvas, world, walker, roam=false) {
       else prism(b);
     }
   }
-  return {draw,ready,dispose(){solids.length=0;cache.clear();software=glass=lens=null;}};
+  return {draw,ready,dispose(){cache.clear();software=glass=lens=scratch=solids=null;}};
 }

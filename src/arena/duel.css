@@ -113,6 +113,8 @@ progress::-webkit-progress-value { background:var(--lime) }
 .panel .hint { margin-bottom:12px }
 .setting { display:flex; gap:12px; align-items:center; height:42px }
 .setting label { width:82px; text-align:left; flex-shrink:0 }
+.lightSetting label { width:auto; white-space:nowrap }
+#matchTimeOfDay { margin-left:auto; font-size:14px; min-width:0; color:var(--sun,#ffe18e) }
 #sensitivity,#loudness { accent-color:var(--lime); flex:1; min-width:50px; touch-action:pan-y }
 #bounce { justify-content:space-between; height:40px; font-size:14px }
 #bounceValue { font:700 14px var(--mono); text-transform:uppercase }
@@ -157,7 +159,18 @@ progress::-webkit-progress-value { background:var(--lime) }
   #game .mobile,#game #pad { position:absolute; display:grid; place-items:center; border:2px solid #f3ffff99;
     border-radius:50%; background:#06151c8c; pointer-events:auto; padding:0; width:48px; height:48px }
   #game #pad { bottom:max(92px,17svh); left:calc(var(--rim) + 3%); width:clamp(94px,23vmin,140px); height:auto; aspect-ratio:1 }
-  #pad i { width:41%; aspect-ratio:1; background:#edfff7bf; border-radius:50% }
+  #pad i { width:41%; aspect-ratio:1; background:#edfff7bf; border-radius:50%; pointer-events:none }
+  #game #pad::before { content:""; position:absolute; inset:-8px; border-radius:50% }
+  #game #pad.moving { border-color:#efffefa8; background:#05161d94 }
+  #game #pad.moving i { background:#f5fff6e6; will-change:transform }
+  #game #pad.running { border-color:var(--lime) }
+  #game #pad.running i { background:var(--lime) }
+  #game #pad.running::after { content:""; width:10px; height:10px; position:absolute; top:-7px;
+    border:solid var(--lime); border-width:3px 3px 0 0; transform:rotate(-45deg); pointer-events:none }
+  #game #aim { gap:2px; align-content:center; font:700 10px/1 var(--mono); text-transform:uppercase }
+  #game #aim svg { height:19px; width:19px }
+  #game #fire.slideTarget { color:var(--lime); border-color:var(--lime); background:#112313be }
+  #game #fire.tracking { color:#fff; border-color:#ffbd74; background:#8d3b14bd }
   #game #fire { bottom:max(96px,18svh); right:calc(var(--edge) + 4%); width:clamp(76px,19vmin,110px); height:auto;
     aspect-ratio:1; background:#163430a8; text-transform:uppercase; font:700 16px var(--mono) }
   #game #jump { right:calc(var(--edge) + 3%); bottom:calc(max(96px,18svh) + clamp(76px,19vmin,110px) + 10px) }
@@ -235,6 +248,7 @@ progress::-webkit-progress-value { background:var(--lime) }
   #ping svg { width:20px; height:20px }
   #compass { width:176px }
   #game #net { top:calc(var(--top) + 62px); height:16px; line-height:16px }
+  .hunting #game #net { font-size:9px; white-space:nowrap; letter-spacing:-.05em }
   #game #pad { bottom:calc(var(--bottom) + 62px);
     width:min(clamp(80px,26vmin,113px),max(64px,var(--play-height) - 144px)) }
   #game #fire { bottom:calc(var(--bottom) + 62px); width:var(--fire-size) }
@@ -316,7 +330,7 @@ progress::-webkit-progress-value { background:var(--lime) }
   #game #overlay .actions {
     width:min(100%,672px); max-height:calc(100dvh - var(--top) - var(--bottom));
     padding:10px 12px; grid-template-columns:repeat(2,minmax(0,1fr)); gap:7px 12px;
-    grid-template-areas:"heading heading" "info info" "resume full" "look volume" "camera exit" "bounce bounce"
+    grid-template-areas:"heading heading" "info info" "resume full" "look volume" "camera exit" "light bounce"
   }
   #overlay #headline { grid-area:heading; margin:0; font-size:26px }
   #overlay #detail { grid-area:info; margin:0 0 3px; font-size:13px; line-height:1.2 }
@@ -325,6 +339,8 @@ progress::-webkit-progress-value { background:var(--lime) }
   #overlay #fullscreen[hidden]+#resume { grid-column:1/-1 }
   #overlay .aimSetting { grid-area:look }
   #overlay .audioSetting { grid-area:volume }
+  #overlay .lightSetting { grid-area:light; min-width:0 }
+  #overlay #matchTimeOfDay { max-width:65%; padding:3px; font-size:13px }
   #overlay .cameraTools { grid-area:camera }
   #overlay .sessionTools { grid-area:exit }
   #overlay #bounce { grid-area:bounce; padding:0 11px }

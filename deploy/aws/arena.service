@@ -1,0 +1,27 @@
+[Unit]
+Description=Campus Arena game server
+After=network.target
+
+[Service]
+User=arena
+Group=arena
+WorkingDirectory=/opt/campus-arena
+Environment=NODE_ENV=production GAME_ONLY=1 HOST=127.0.0.1 PORT=3001
+EnvironmentFile=/etc/campus-arena/game.env
+ExecStart=/opt/node/bin/node tools/serve-arena.js
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

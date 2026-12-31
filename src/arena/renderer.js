@@ -1,5 +1,34 @@
 'use strict';
 
+// Sample frame time in half-second windows so even a very slow phone can
+// reduce its drawing buffer promptly. Recover in smaller, less frequent
+// steps. Input, layout, simulation and the HUD stay at their original scale.
+function createArenaMobileScale() {
+  let scale,elapsed=0,frames=0,fast=0;
+  return (pixels,dt,active)=>{
+    if(scale===undefined) {
+      // Start near 720p, preserving native detail on smaller displays.
+      scale=Math.min(1,Math.sqrt(921600/pixels));
+      return scale;
+    }
+    if(!active || !(dt>0 && dt<450)) {
+      elapsed=frames=fast=0;
+      return scale;
+    }
+    // Limit the weight of a single shader compile or collection pause.
+    elapsed+=Math.min(dt,80);
+    frames++;
+    if(elapsed>=500) {
+      const average=elapsed/frames;
+      fast=average<18.5 ? fast+elapsed : 0;
+      if(average>24)scale=Math.max(.59,scale*.88);
+      else if(fast>=3000) {scale=Math.min(1,scale+.055);fast=0;}
+      elapsed=frames=0;
+    }
+    return scale;
+  };
+}
+
 // Campus geometry is shared by the static sun pass and the view from the player.
 // arena/mesh.py keeps positions to 1/1024 of a plan unit so decals stay separated.
 async function createRenderer(canvas,quality='auto',roaming=false) {
@@ -10,6 +39,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
   }
   const tileNames=['plaster','brick','tarmac','concrete','grass','slate','stone'];
   const handheld=matchMedia('(pointer:coarse)').matches;
+  const mobileScale=handheld && quality==='auto' ? createArenaMobileScale() : null;
   const tileSize=handheld && quality!=='native' ? 512 : 1024;
   const [bytes,lightBytes,leafBytes,meshes,...tiles]=await Promise.all([
     unpack('campus.bin'),unpack('daylight.bin'),unpack('canopy.bin'),prepareArenaMeshes(roaming),
@@ -20,10 +50,12 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
   if (tag !== 0x32524143 || bytes.byteLength !== 16 + 36 * chunks + 19 * points + 4 * indices) {
     throw Error('Invalid campus mesh');
   }
-  const boxes = new Float32Array(bytes, 16, chunks * 9);
+  // Only the culling bounds need to survive the GPU upload. A subarray
+  // would keep the entire decompressed mesh alive for the whole match.
+  const boxes = new Float32Array(bytes, 16, chunks * 9).slice();
   let cursor = 16 + boxes.byteLength;
-  function decode(array, start, step, unit) {
-    const n = array.length / step, src = new Uint8Array(bytes, cursor, n * 4);
+  function decode(source, array, start, step, unit) {
+    const n = array.length / step, src = new Uint8Array(source, cursor, n * 4);
     let value = 0;
     for (let i = 0; i < n; i++) {
       value += src[i] | (src[i+n] << 8) | (src[i+2*n] << 16) | (src[i+3*n] << 24);
@@ -32,14 +64,14 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     cursor += 4 * n;
   }
   const position = new Float32Array(points * 3), elements = new Uint32Array(indices);
-  for (let k = 0; k < 3; k++) decode(position, k, 3, 1/1024);
+  for (let k = 0; k < 3; k++) decode(bytes, position, k, 3, 1/1024);
   const colors = new Uint8Array(bytes, cursor, points * 3);
   cursor += colors.byteLength;
   const surface=new Uint8Array(bytes,cursor,points*4);
   cursor+=surface.byteLength;
-  decode(elements, 0, 1, 1);
+  decode(bytes, elements, 0, 1, 1);
 
-  const gl = canvas.getContext('webgl2', {alpha:false, antialias:true, powerPreference:'high-performance'});
+  const gl = canvas.getContext('webgl2', {alpha:false, antialias:!mobileScale, powerPreference:'high-performance'});
   if (!gl) throw Error('WebGL 2 unavailable');
   const owned = [];
   function resource(type) {
@@ -93,10 +125,38 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     vec4 project(vec3 p) {
       return vec4(p.xy * focal, p.z * 1.00025 - .90011, p.z);
     }`;
+  // Slopes with Y = 1 project shadows directly onto the ground plane.
+  // Direct, ambient and bounce are linear irradiances. Sky stops are sRGB.
+  const skies = {
+    morning: {
+      sun:[1.9,1,.63], directLight:[2.04,1.49,.98], skyLight:[.4,.56,.78], bounceTint:[.42,.34,.25],
+      horizon:[.99,.84,.71], zenith:[.27,.56,.83], haze:[.84,.83,.82], mist:2.35, cloudCover:.05, lamps:0
+    },
+    midday: {
+      sun:[-.54,1,.39], directLight:[1.61,1.42,1.17], skyLight:[.46,.586,.762], bounceTint:[.63,.52,.39],
+      horizon:[.84,.91,.98], zenith:[.18,.46,.75], haze:[.75,.815,.87], mist:1.15, cloudCover:0, lamps:0
+    },
+    overcast: {
+      sun:[.25,1,.36], directLight:[.09,.098,.11], skyLight:[.825,.90,.99], bounceTint:[.33,.3,.26],
+      horizon:[.82,.86,.89], zenith:[.42,.52,.62], haze:[.77,.805,.84], mist:3.4, cloudCover:1, lamps:0
+    },
+    golden: {
+      sun:[-3.4,1,-1.03], directLight:[2.75,1.18,.38], skyLight:[.4,.367,.49], bounceTint:[.74,.37,.16],
+      horizon:[1,.65,.39], zenith:[.27,.33,.59], haze:[.837,.622,.531], mist:2.05, cloudCover:.035, lamps:.15
+    },
+    night: {
+      sun:[.67,1,-.74], directLight:[.085,.15,.28], skyLight:[.065,.124,.242], bounceTint:[.035,.049,.079],
+      horizon:[.19,.26,.39], zenith:[.024,.05,.13], haze:[.108,.163,.256], mist:2.61, cloudCover:-.065, lamps:1
+    }
+  };
   const light = `
-    const vec3 sun = vec3(-1.12, 1., .57);
+    uniform vec3 sun, directLight, skyLight, bounceTint;
+    uniform vec3 horizon, zenith, haze;
+    uniform float mist, cloudCover, lamps;
     vec3 sunView(vec3 p) {
-      return vec3((p.xz - sun.xz * p.y - vec2(760.,512.)) / vec2(770.,540.), -p.y / 128.);
+      // Keep the tallest buildings inside the map, even for the long evening shadows.
+      vec2 span=vec2(770.,540.)+abs(sun.xz)*66.;
+      return vec3((p.xz - sun.xz * (p.y-56.) - vec2(760.,512.)) / span, -p.y / 128.);
     }`;
 
   // One stationary shadow map. Linear comparison filtering softens the edges.
@@ -119,14 +179,19 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     dispose();
     throw Error('Shadow map unavailable');
   }
-  gl.viewport(0, 0, size, size);
-  gl.clear(gl.DEPTH_BUFFER_BIT);
-  gl.useProgram(shadow.p);
-  gl.enable(gl.POLYGON_OFFSET_FILL);
-  gl.polygonOffset(1.3, 2);
-  gl.drawElements(gl.TRIANGLES, indices, gl.UNSIGNED_INT, 0);
-  gl.disable(gl.POLYGON_OFFSET_FILL);
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  function drawSunMap() {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.viewport(0, 0, size, size);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(shadow.p);
+    gl.bindVertexArray(map);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.3, 2);
+    gl.drawElements(gl.TRIANGLES, indices, gl.UNSIGNED_INT, 0);
+    gl.disable(gl.POLYGON_OFFSET_FILL);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  }
 
   // Repeating grain with mip levels keeps the asphalt and cloud edges stable on movement.
   const grain = new Uint8Array(256 * 256);
@@ -139,6 +204,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
   gl.bindTexture(gl.TEXTURE_2D, resource('Texture'));
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, 256, 256, 0, gl.RED, gl.UNSIGNED_BYTE, grain);
   gl.generateMipmap(gl.TEXTURE_2D);
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const sky = program(view + `
     out vec3 ray;
     void main() {
@@ -148,22 +214,37 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     }`, light + `
     in vec3 ray; out vec4 pixel;
     uniform sampler2D grain;
+    uniform float skySeconds;
     float noise(vec2 p){return textureLod(grain,p/256.,0.).r;}
     void main(){
       vec3 d = normalize(ray);
       float y = max(0.,d.y);
-      vec3 sky = mix(vec3(1.,.91,.795), vec3(.232,.485,.716), smoothstep(0.,.84,pow(y,.62)));
-      vec2 p = d.xz / (y+.12) * 2.;
-      float cloud = noise(p)*.44+noise(p*2.7)*.27+noise(p*6.)*.15+noise(p*15.)*.09+noise(p*35.)*.05;
-      sky = mix(sky,vec3(1.,.97,.92),smoothstep(.51,.77,cloud)*smoothstep(0.,.27,y)*.82);
+      vec3 sky = mix(horizon,zenith,smoothstep(0.,.89,pow(y,.65)));
       float sunDot = max(0.,dot(d,normalize(sun)));
-      sky += vec3(.98,.83,.56) * (.18*pow(sunDot,12.) + .75*pow(sunDot,900.));
+      bool moon = lamps>.5;
+      vec3 glow=moon?vec3(.38,.61,1.):directLight*.63;
+      float halo=pow(sunDot,12.);
+      sky+=glow*(.17*halo+.42*pow(sunDot,430.));
+      if (moon) {
+        // Stereographic coordinates anchor the stars to the sky, including overhead.
+        vec2 field=140.*d.xz/(1.+y);
+        float star=noise(floor(field)+.5);
+        vec2 delta=fract(field)-.5;
+        sky+=smoothstep(.989,1.,star)*smoothstep(.14,.52,y)*exp(-48.*dot(delta,delta))*.58;
+      }
+      vec2 p=d.xz/(y+.12)*2.+skySeconds*vec2(.009,.003);
+      float cloud=noise(p)*.44+noise(p*2.7)*.27+noise(p*6.)*.15+noise(p*15.)*.09+noise(p*35.)*.05;
+      float cover=smoothstep(.51,.75,cloud+cloudCover*.26)*smoothstep(.045,.26,y);
+      vec3 cloudTone=mix(haze*.82,horizon*.82+glow*.27,smoothstep(.42,.73,cloud));
+      sky=mix(sky,cloudTone,cover*.89);
+      float disc=smoothstep(.99967,.99987,sunDot);
+      sky+=glow*disc*(1.-.94*cover)*(1.-cloudCover);
       if (y<.18) {
         vec2 v = d.xz;
         float ridge = .027+.087*noise(v*6.)+.036*noise(v*18.)+.011*noise(v*81.);
-        sky = mix(sky,vec3(.53,.62,.67),smoothstep(-.003,.003,ridge-d.y)*.56);
+        sky = mix(sky,haze*vec3(.65,.75,.79),smoothstep(-.003,.003,ridge-d.y)*.64);
         float hill = .014+.064*noise(v*11.)+.012*noise(v*52.);
-        sky = mix(sky,vec3(.41,.56,.59),smoothstep(-.002,.002,hill-d.y)*.68);
+        sky = mix(sky,haze*vec3(.49,.645,.68),smoothstep(-.002,.002,hill-d.y)*.71);
       }
       pixel=vec4(sky,1.);
     }`);
@@ -224,6 +305,30 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
   gl.viewport(0,0,1536,1024);gl.clear(gl.DEPTH_BUFFER_BIT|gl.COLOR_BUFFER_BIT);
   gl.useProgram(roof.p);gl.drawElements(gl.TRIANGLES,indices,gl.UNSIGNED_INT,0);
   gl.bindFramebuffer(gl.FRAMEBUFFER,null);
+  // The same pools of light as the campus walk. A small top-down texture
+  // keeps night lighting a single lookup regardless of the number of lamps.
+  function prepareLamps() {
+    const pad=document.createElement('canvas');
+    pad.width=384;pad.height=256;
+    const ctx=pad.getContext('2d');
+    ctx.scale(.25,.25);
+    ctx.globalCompositeOperation='lighter';
+    function pool(x,z,r,cool=false) {
+      const gradient=ctx.createRadialGradient(x,z,0,x,z,r);
+      gradient.addColorStop(0,cool?'#99cadc':'#ffc27b');
+      gradient.addColorStop(.43,cool?'#405665':'#855125');
+      gradient.addColorStop(1,'#000000');
+      ctx.fillStyle=gradient;
+      ctx.fillRect(x-r,z-r,2*r,2*r);
+    }
+    for(const [x,z] of [[686,860],[491,508],[811,423],[878,342],[884,332],[877,341],
+        [882,331],[1124,714],[1252,482],[1261,463],[1269,444],[1277,429]]) pool(x,z,30,x>1200);
+    for(const [x,z] of [[712,857],[734,855],[749,837],[497,448],[805,430],[859,381],
+        [1004,202],[1210,537],[912,217],[631,599],[1174,370],[1282,356]]) pool(x,z,39);
+    tex(8,gl.TEXTURE_2D);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,pad);
+  }
+  prepareLamps();
   // Only the players move. A smaller orthographic shadow pass follows the
   // camera. Snap it to whole texels so a slow strafe cannot shimmer.
   const moving=program(light+`
@@ -254,6 +359,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     uniform highp sampler3D probes;
     uniform float bounceGain;
     uniform sampler2D roofMap;
+    uniform sampler2D lampMap;
     uniform sampler2D grain;
     uniform vec3 eye;
     uniform vec4 flashPoint;
@@ -266,8 +372,15 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     vec3 indirect(vec3 p,vec3 n) {
       vec4 lightSample=probeAt(p+n*2.25);
       float access=.16+.84*lightSample.w;
-      return vec3(.43,.57,.75)*access*(.68+.26*n.y)
-        +bounceGain*lightSample.rgb*vec3(.67,.49,.32)*(.77-.31*n.y)+vec3(.036,.04,.046);
+      // The precomputed sky access is direction independent. The RGB probe
+      // records a sunny afternoon, so use only its diffuse component at dusk.
+      vec3 open=skyLight*(access*(.68+.26*n.y)+.057)+vec3(.011);
+      open+=bounceGain*lightSample.rgb*bounceTint*(.77-.31*n.y);
+      if (lamps>0.) {
+        vec3 pool=texture(lampMap,p.xz/vec2(1536.,1024.)).rgb;
+        open+=pool*lamps*(1.-smoothstep(6.,31.,p.y))*(.68+.32*n.y);
+      }
+      return open;
     }
     float exposureAt(vec3 p,vec3 n) {
       vec3 uv=sunView(p+n*.38)*.5+.5;
@@ -280,15 +393,15 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
       return total*.25;
     }
     vec3 reflected(vec3 p,vec3 r) {
-      vec3 sky=mix(vec3(.79,.87,.95),vec3(.123,.342,.66),smoothstep(.03,.68,r.y));
-      vec3 c=mix(vec3(.096,.113,.118),sky,smoothstep(-.15,.105,r.y));
+      vec3 sky=mix(horizon*horizon,zenith*zenith,smoothstep(.03,.68,r.y));
+      vec3 c=mix(skyLight*vec3(.21,.19,.158),sky,smoothstep(-.15,.105,r.y));
       float stride=3.2;
       for(int i=0;i<16;i++) {
         vec3 q=p+r*stride;
         vec2 uv=q.xz/vec2(1520.,1024.);
         vec4 seen=textureLod(roofMap,uv,0.);
         if(seen.w*128.-8.>q.y){
-          c=mix(c,pow(seen.rgb,vec3(2.2))*(.71+.23*r.y),.78);
+          c=mix(c,pow(seen.rgb,vec3(2.2))*(skyLight+.25*directLight)*(.76+.23*r.y),.78);
           break;
         }
         stride=stride*1.175+1.8;
@@ -324,9 +437,9 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
       return pow(clamp(curve,0.,1.),vec3(.45455));
     }
     vec3 fog(vec3 color,float dist,vec3 view){
-      float mist=1.-exp(-dist*dist*.00000123);
+      float amount=1.-exp(-dist*dist*.000001*mist);
       float scatter=pow(max(0.,dot(view,normalize(sun))),5.);
-      return mix(color,mix(vec3(.78,.816,.823),vec3(1.,.878,.71),scatter),mist);
+      return mix(color,mix(haze,horizon,scatter),amount);
     }
   `;
   const scene=program(view+`
@@ -461,16 +574,29 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
       vec3 R=reflect(-V,n);
       float nv=max(.001,dot(n,V));
       float edge=pow(1.-nv,5.);
-      vec3 daylight=vec3(1.58,1.23,.87)*light;
+      vec3 daylight=directLight*light;
       vec3 color=albedo*(indirect(point,n)*dark+daylight*nl+hot(point,n));
       float spec=pow(max(0.,dot(n,H)),mix(260.,7.,rough))*(gloss+.08*edge);
       color+=spec*daylight;
       if(m==7 || m==15){
         vec3 env=reflected(point,R);
-        vec3 behind=mix(vec3(.014,.027,.041),vec3(.128,.12,.094),step(.87,material.y));
+        vec3 behind=mix(vec3(.014,.027,.041),vec3(.128,.12,.094),step(.87,material.y))*(1.-.8*lamps);
+        // Connected windows share a baked seed. The inner shade moves
+        // behind the glass as the view angle changes. Skip vehicle glass.
+        if(m==7 && lamps>0. && material.y>.62 && abs(n.y)<.22 && point.y>4.) {
+          vec2 room=fract(plan/vec2(17.,18.)-vec2(dot(V,T),V.y)*.16/max(.35,nv));
+          float shade=.22+.78*smoothstep(.08,.15,room.x)*(.65+.35*room.y);
+          vec3 bulb=mix(vec3(1.,.51,.21),vec3(.72,.82,.89),step(.89,material.y));
+          behind+=bulb*shade*lamps;
+        }
         color=mix(behind,env*vec3(.66,.87,1.),.32+.55*edge)+spec*daylight;
       } else if(m==16 || m==9 || m==8) {
-        color+=vec3(.55,.72,.89)*(.032+.12*edge)*(1.-rough)*light;
+        color+=skyLight*(.038+.147*edge)*(1.-rough)*light;
+      }
+      if (lamps>0. && point.z>851. && point.z<861. && point.x>677. && point.x<747.) {
+        float height=point.y-32.5;
+        float crest=1.-smoothstep(2.,12.,distance(point.xy,vec2(686.5,21.)));
+        color+=lamps*(.29*exp(-.086*height*height)+crest)*albedo*vec3(1.95,1.07,.42);
       }
       pixel=vec4(fog(film(color),dist,-V),1.);
     }`);
@@ -517,8 +643,26 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     }
     illuminated=primary>0;
   }
-  let bounceEnabled=true;
+  const sunPasses=[shadow,moving];
+  let daylight, bounceEnabled=true;
+  function selectSky() {
+    const key=globalThis.ArenaDaylight?.current;
+    const setting=Object.hasOwn(skies,key)?skies[key]:skies.midday;
+    if (setting===daylight) return;
+    daylight=setting;
+    for (const shader of sunPasses) {
+      gl.useProgram(shader.p);
+      for (const [name,value] of Object.entries(setting)) {
+        const where=shader.at(name);
+        if(where===null) continue;
+        if(typeof value==='number')gl.uniform1f(where,value);
+        else gl.uniform3fv(where,value);
+      }
+    }
+    drawSunMap();
+  }
   function setLighting(shader) {
+    sunPasses.push(shader);
     gl.useProgram(shader.p);
     const pulses=shader.at('pulse[0]');
     if (pulses!==null) pulsePasses.push([shader.p,pulses]);
@@ -527,7 +671,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
       bouncedPasses.push([shader.p,gain]);
       gl.uniform1f(gain,1);
     }
-    for(const [name,index] of [['shade',0],['grain',1],['textures',2],['probes',3],['roofMap',4],['figures',5]]) {
+    for(const [name,index] of [['shade',0],['grain',1],['textures',2],['probes',3],['roofMap',4],['figures',5],['lampMap',8]]) {
       gl.uniform1i(shader.at(name),index);
     }
   }
@@ -641,7 +785,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
         float light=exposureAt(point,n);
         float nl=.35+.65*max(dot(n,L),0.);
         float transmission=.63*pow(max(0.,dot(-v,L)),3.);
-        vec3 lit=indirect(point,n)+light*(vec3(1.31,1.11,.814)*nl+vec3(.87,1.06,.26)*transmission);
+        vec3 lit=indirect(point,n)+light*directLight*(vec3(.84,.9,.94)*nl+vec3(.55,.86,.3)*transmission);
         vec3 c=tint*(lit+hot(point,n))*leaf.rgb*2.15;
         pixel=vec4(fog(film(c),length(eye-point),-v),1.);
       }`);
@@ -761,6 +905,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
   function draw(me,players,fx) {
     const w=canvas.clientWidth,h=canvas.clientHeight;
     if (!w || !h || !owned.length) return;
+    selectSky();
     // Reuse the same sun, sky visibility and shadow maps for a fair
     // comparison. G changes just the indirect energy from nearby surfaces.
     if ((fx.bounce!==false)!==bounceEnabled) {
@@ -772,24 +917,26 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     const dt=fx.now-last;last=fx.now;
     // A slow frame must never change the set of buildings we draw. Adjust
     // resolution only after sustained load, keeping the CSS viewport fixed.
-    if (quality==='auto' && dt>0 && dt<450) {
+    const cap=quality==='native' ? 16600000 : handheld ? 1380000 : 3000000;
+    const base=Math.min(devicePixelRatio || 1,Math.sqrt(cap/(w*h)),maxBuffer/Math.max(w,h));
+    if (mobileScale) scale=mobileScale(w*h*base*base,dt,fx.dt!==0 && !document.hidden);
+    else if (quality==='auto' && dt>0 && dt<450) {
       slow=dt>29?slow+1:Math.max(0,slow-1);
       fast=dt<19?fast+1:0;
       if (slow>28) {scale=Math.max(.59,scale*.88);slow=fast=0;}
       if (fast>300) {scale=Math.min(1,scale+.055);slow=fast=0;}
     }
-    const cap=quality==='native' ? 16600000 : handheld ? 1380000 : 3000000;
-    const ratio=Math.min(devicePixelRatio || 1,Math.sqrt(cap/(w*h)),
-      maxBuffer/Math.max(w,h))*scale;
+    const ratio=base*scale;
     const W=Math.max(1,Math.round(w*ratio)),H=Math.max(1,Math.round(h*ratio));
     if (canvas.width!==W) canvas.width=W;
     if (canvas.height!==H) canvas.height=H;
     const cam=fx.view,eye=[cam.x,cam.y,cam.z],basis=frame(cam.yaw,cam.pitch);
     const snap=v=>Math.round(v*subsize/shadowSpan)*shadowSpan/subsize;
-    const origin=[snap(cam.x+1.12*cam.y),snap(cam.z-.57*cam.y),1/shadowSpan];
+    const [sx,,sz]=daylight.sun;
+    const origin=[snap(cam.x-sx*cam.y),snap(cam.z-sz*cam.y),1/shadowSpan,sx,sz];
     gl.bindFramebuffer(gl.FRAMEBUFFER,playerBuffer);
     gl.viewport(0,0,subsize,subsize);gl.clear(gl.DEPTH_BUFFER_BIT);
-    gl.useProgram(moving.p);gl.uniform3fv(moving.at('nearSun'),origin);
+    gl.useProgram(moving.p);gl.uniform3f(moving.at('nearSun'),origin[0],origin[1],origin[2]);
     gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1.,1.);
     const poses=actor.shadows(players,fx,moving,origin);
     fx.poses=poses;
@@ -802,12 +949,14 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     const pulse=fx.fire && !me.equip && tip ?
       ArenaFire.flash(me.weapon,fx.now-fx.flashes[fx.id],fx.dt) : 0;
     const flash=pulse?[...tip,pulse*ArenaFire.profiles[me.weapon].light]:[0,0,0,0];
+    gl.useProgram(sky.p);
+    gl.uniform1f(sky.at('skySeconds'),reducedMotion.matches?0:fx.elapsed*.001);
     gl.useProgram(scene.p);
     let n=0;
     for (const p of players) if (p && !p.away && !p.respawn && n<8) {
       floorShadows.set([p.x,p.y-10+3.25*p.crouch,p.z,10.5-3.25*p.crouch],n++*4);
     }
-    gl.uniform3fv(scene.at('nearSun'),origin);
+    gl.uniform3f(scene.at('nearSun'),origin[0],origin[1],origin[2]);
     gl.uniform4fv(scene.at('contact[0]'),floorShadows);
     gl.uniform1i(scene.at('count'),n);
     function pass(fx,fX,fy,objective) {

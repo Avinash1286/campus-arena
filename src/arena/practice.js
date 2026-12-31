@@ -67,8 +67,19 @@ function practiceRoute(map,layout) {
     const best=path[n-1];
     return best===to ? end : point(best);
   }
-  // Rank unseen rivals by their walking distance. All comparisons from
-  // this position share one field, even across opposite sides of a wall.
+  // Pick an approach near a known lane or sound, then check the surrounding
+  // streets in turn if the rival has already moved. Keep the first stop on
+  // the correct side of cover, even next to a thin fence.
+  route.search=(center,seed,span=2,local=span<=2)=>{
+    const k=nav.cell(grid,center);
+    if(k<0)return center;
+    for(let r=span;r>0;r--)for(let n=0;n<4;n++) {
+      const v=k+steps[(seed+n)%4]*r;
+      if(wall[v]===0 && Math.abs(v%width-k%width)<=r && (!local || clear(k,v)))return point(v);
+    }
+    return point(k);
+  };
+  // Compare remembered contacts by walking distance from a shared field.
   route.range=(start,end)=>{
     const from=nav.cell(grid,start),to=nav.cell(grid,end);
     if(from<0 || to<0)return Infinity;
@@ -94,6 +105,7 @@ function practiceChannel(loadWorld=async()=>{
   // Preserve short taps and their aim until the corresponding step runs.
   const queued=[];
   let mark=null;
+  let hunt=false,circuit;
   let mode='solo',round=0,phase='lobby',count=4,strength=1,stopped=false,ack=0,worldReady,loaded=false;
   const visible=(a,b)=>{
     const d=Math.hypot(a.x-b.x,a.y-b.y,a.z-b.z);
@@ -103,6 +115,47 @@ function practiceChannel(loadWorld=async()=>{
   // In large Pro flag games the defenders can stop an entire wave on
   // open ground. Push together, then fall back when a flag is taken.
   const pushFlags=()=>mode==='flags' && strength===2 && count>=6;
+  // The opening lanes are fixed throughout a Hunt. Walk the nearest
+  // connected streets in reverse order so each bot starts its search in
+  // a different sector and only one heads to the human's initial lane.
+  function searchCircuit() {
+    const remaining=patrol.map((_,i)=>i).slice(1),next=[];
+    let from=0;
+    while(remaining.length) {
+      let best=Infinity,index=0;
+      for(let i=0;i<remaining.length;i++) {
+        const d=route.range(patrol[from],patrol[remaining[i]]);
+        if(d<best){best=d;index=i;}
+      }
+      const [to]=remaining.splice(index,1);
+      next[to]=from;
+      from=to;
+    }
+    next[0]=from;
+    return next;
+  }
+  function sweep(agent,p,i,tick) {
+    const lone=!players.some((q,j)=>j && j!==i && q.hp>0 && !q.respawn && !q.away);
+    if(lone && !agent.lone) {
+      // A sole guard checks the opening lane first, then keeps searching.
+      agent.lone=true;
+      agent.sector=0;
+      agent.depart=0;
+      agent.arriveBy=tick+2400;
+    }
+    // Move on after a local sweep, or if a blocked route took too long.
+    if(tick>=(agent.depart || agent.arriveBy)) {
+      agent.sector=circuit[agent.sector];
+      agent.depart=0;
+      agent.arriveBy=tick+2400;
+    }
+    const center=patrol[agent.sector];
+    if(!agent.depart && Math.hypot(center.x-p.x,center.z-p.z)<7) {
+      agent.depart=tick+120+13*(i%5);
+      agent.sweepPoint=route.search(center,i+agent.visits++,9,true);
+    }
+    return agent.depart ? agent.sweepPoint : center;
+  }
   function destination(p,i,tick) {
     const {markers}=game,slot=i>>1;
     if (mark?.until>tick && p.team===players[0].team && mode==='teams') return mark;
@@ -136,51 +189,72 @@ function practiceChannel(loadWorld=async()=>{
     return null;
   }
   function plan(agent,p,i,tick) {
-    const original=agent.enemy,hidden=[];
-    let best=-Infinity;
+    const original=agent.enemy;
+    // Once an objective is secure, one bot per side can check an opposing
+    // lane. Always prioritize a flag in transit or a teammate's ping.
+    const scout=i<=2 && p.points && tick%1200<700 &&
+      (mode==='posts' || mode==='shift' || (mode==='flags' && game.markers.flags.every(f=>f.home)));
+    let best=-Infinity,seen=false;
     agent.enemy=-1;
-    agent.goal=destination(p,i,tick);
+    agent.goal=hunt ? null : destination(p,i,tick);
     for(let j=0;j<players.length;j++) {
       const t=players[j];
-      if(j===i || t.respawn || t.protection || t.away || (p.team>=0 && p.team===t.team)) continue;
-      const range=Math.hypot(t.x-p.x,t.z-p.z),sight=visible(p,t);
+      if(j===i || !t.hp || t.respawn || t.protection || t.away || (p.team>=0 && p.team===t.team)) continue;
+      const dx=t.x-p.x,dz=t.z-p.z,range=Math.hypot(dx,dz);
+      // Guards spot nearby movement peripherally. A distant player has to
+      // enter their view, or make a sound that draws them around.
+      const inView=!hunt || range<22 || (range<155+strength*20 &&
+        Math.sin(p.yaw)*dx-Math.cos(p.yaw)*dz>range*.34);
+      const sight=inView && visible(p,t);
+      let clue=agent.clues[j];
+      if(!clue || clue.life!==t.deaths) {
+        const lane=hunt?null:patrol[j];
+        clue=agent.clues[j]={life:t.deaths,center:lane,point:lane,look:0,listen:0,shots:hunt?0:t.shots,until:0};
+      }
+      if(sight) {
+        clue.center=clue.point={x:t.x,z:t.z};
+        clue.look=0;
+        clue.listen=tick+42;
+        clue.until=tick+420;
+      } else if(tick>=clue.listen && ((t.shots!==clue.shots && range<(hunt?175:240)) ||
+          (range<(hunt?60:85) && t.grounded && !t.crouch && Math.hypot(t.vx,t.vz)>15))) {
+        // A noise gives a general direction, never an aim point.
+        clue.center=clue.point=route.search(t,i+tick);
+        clue.look=0;
+        clue.listen=tick+42;
+        clue.until=tick+360;
+      }
+      clue.shots=t.shots;
+      if(hunt && tick>=clue.until)continue;
+      if(!sight && Math.hypot(clue.point.x-p.x,clue.point.z-p.z)<6) {
+        clue.point=route.search(clue.center,i+clue.look,5+4*(clue.look%4));
+        clue.look++;
+      }
+      if(!sight && (seen || (agent.goal && !scout)))continue;
       const attention=j===0 && tick<300 && count>=4 && strength<2 ? 82:0;
       const carrier=game.markers.flags[p.team]?.carrier===j;
       const priority=carrier ? (pushFlags()?8:75) : 0;
       const bias=(j===original?19:0)+priority-attention;
-      if(!sight && !agent.goal && count>2)hidden.push({j,bias});
-      const score=(sight?700:0)-range+bias;
-      if(score>best) {best=score;agent.enemy=j;agent.sight=sight;}
+      const score=bias-(sight ? range : count>2 && !hunt ? route.range(p,clue.point) : 0);
+      if((sight && !seen) || score>best) {best=score;agent.enemy=j;seen=sight;}
     }
-    if(hidden.length>1 && !agent.sight) {
-      best=-Infinity;
-      for(const {j,bias} of hidden) {
-        const score=bias-route.range(p,players[j]);
-        if(score>best) {best=score;agent.enemy=j;}
-      }
-    }
-    const enemy=players[agent.enemy],seen=enemy && agent.sight;
     // Acquisition delays apply again after a shield, corner or target switch.
     if(seen && (!agent.seen || original!==agent.enemy)) {
       agent.react=tick+36-13*strength+i%5;
       agent.trackAt=tick;
     }
-    agent.seen=!!seen;
-    // Investigate the last contact for a moment after a corner. A hidden
-    // opponent changing direction should not turn the bot in lockstep.
-    if(seen || original!==agent.enemy || tick>=agent.searchAt) {
-      agent.trail=enemy;
-      agent.searchAt=tick+70-strength*14;
-    }
+    agent.seen=seen;
+    if(scout && agent.enemy>=0)agent.goal=null;
     // Patrol this round's opening area between fights. Never hunt down a
     // player during their spawn shield.
-    const target=agent.goal || (enemy && agent.trail) || patrol[(i+Math.floor(tick/105))%patrol.length];
+    const target=agent.goal || agent.clues[agent.enemy]?.point ||
+      (hunt?sweep(agent,p,i,tick):patrol[(i+Math.floor(tick/105))%patrol.length]);
     agent.path=route(p,target);
     agent.detour=agent.path!==target;
   }
   function strategy(i,tick) {
     const agent=agents[i],p=players[i];
-    if(p.respawn) {agent.seen=false;agent.path=null;agent.enemy=-1;return null;}
+    if(p.respawn || !p.hp) {agent.seen=false;agent.path=null;agent.enemy=-1;agent.clues.length=0;return null;}
     if(tick%14===(i-1)*2)plan(agent,p,i,tick);
     // Turn for home as soon as the flag changes hands. Once a plan is
     // available follow its waypoints, keeping fire off for a full sprint.
@@ -188,11 +262,16 @@ function practiceChannel(loadWorld=async()=>{
     const target=running && agent.goal!==bases[p.team] ? bases[p.team] : agent.path;
     const enemy=running ? null : players[agent.enemy];
     if(!target)return null;
-    const seen=agent.seen && enemy && !enemy.respawn && !enemy.protection && !enemy.away;
+    // Stop tracking immediately at a corner, even between planning turns.
+    const seen=agent.seen && enemy && !enemy.respawn && !enemy.protection && !enemy.away && visible(p,enemy);
+    if(!seen)agent.seen=false;
     // Re-sample the opponent instead of matching every direction change.
     // Player poses are immutable across simulation ticks.
     if(seen && tick>=agent.trackAt) {
       agent.track=enemy;
+      const clue=agent.clues[agent.enemy];
+      clue.center=clue.point={x:enemy.x,z:enemy.z};
+      clue.listen=tick+42;
       agent.trackAt=tick+8-strength*3;
     }
     const time=tick/60,track=seen?agent.track:target;
@@ -201,17 +280,24 @@ function practiceChannel(loadWorld=async()=>{
     const walkAngle=Math.atan2(target.x-p.x,p.z-target.z);
     const aimError=(.142-strength*.051)*Math.sin(time*2.5+i*4.1);
     const turn=.052+strength*.019;
-    const yaw=wrap(p.yaw+clamp(wrap(angle+aimError-p.yaw),-turn,turn));
+    // A new sight sample can shift the target by several degrees. Ease
+    // into small adjustments over successive ticks, retaining the same
+    // maximum turn speed for large sweeps and tight navigation corners.
+    const correction=wrap(angle+aimError-p.yaw)*(seen ? .36+strength*.1 : 1);
+    const yaw=wrap(p.yaw+clamp(correction,-turn,turn));
     const pitch=mix(p.pitch,seen?Math.atan2(track.y-p.y-1.82,gap):0,.16);
     const shooting=seen && tick>=agent.react && tick>=218-strength*66+i*4 &&
-      (tick-agent.react)%108<19+strength*14 && Math.abs(wrap(yaw-angle))<.12 && (p.cooldown>1 || visible(p,enemy));
+      (tick-agent.react)%108<19+strength*14 && Math.abs(wrap(yaw-angle))<.12;
     const distance=Math.hypot(target.x-p.x,target.z-p.z);
-    const thrust=clamp((distance-1)/(agent.detour?4:6),0,1);
+    const walking=hunt && !enemy && agent.depart;
+    const thrust=clamp((distance-1)/(agent.detour?4:6),0,walking ? .58 : 1);
     const duel=seen && !agent.goal && !agent.detour && gap<100;
     return {yaw,pitch,fire:!!shooting,
-      forward:duel ? gap<32 ? -.62 : .25 : Math.cos(walkAngle-yaw)*thrust,
+      // Ease off near the preferred range instead of repeatedly slamming
+      // from forward to reverse whenever a strafing opponent crosses it.
+      forward:duel ? clamp((gap-32)/12,-.62,.25) : Math.cos(walkAngle-yaw)*thrust,
       right:duel ? Math.sin(time*1.9+i*1.4)*.9 : Math.sin(walkAngle-yaw)*thrust,
-      aim:seen && gap>140 && !agent.goal,sprint:!seen && distance>(agent.detour?8:16),
+      aim:seen && gap>140 && !agent.goal,sprint:!walking && !seen && distance>(agent.detour?8:16),
       reload:!seen && p.ammo<ArenaGame.WEAPONS[p.weapon].mag*.4,
       weapon:(p.team<0?soloWeapons:teamWeapons)[i]};
   }
@@ -230,7 +316,7 @@ function practiceChannel(loadWorld=async()=>{
   }
   function publish() {
     if (stopped) return;
-    channel.receive({type:'state',practice:true,phase,round,mode,peers,capacity:count,ack,
+    channel.receive({type:'state',practice:true,hunt,phase,round,mode,peers,capacity:count,ack,
       marks:mark && mark.until>game.status().tick ? [mark] : [],
       wait:Math.max(0,deadline-performance.now())||0,match:game?.snapshot() || null});
   }
@@ -251,6 +337,10 @@ function practiceChannel(loadWorld=async()=>{
       last+=dt;
       players=game.peek();
       const {tick}=game.status();
+      // Remember a nearby approach once per life. A player walking away
+      // unseen cannot pull this search destination along with them.
+      if(!hunt)for(let i=0;i<players.length;i++)if(!tick || players[i].protection===ArenaGame.PROTECT)
+        patrol[i]=route.search(players[i],i);
       if(players[0].respawn) {
         // Acknowledge commands from the previous life without carrying a
         // held direction, camera angle or trigger onto the next spawn.
@@ -267,13 +357,15 @@ function practiceChannel(loadWorld=async()=>{
     if (refresh) publish();
   }
   const channel={
-    get stats(){return {label:'Practice',rtt:0,jitter:0,rate:60};},
+    get stats(){return {label:hunt?'Campus Hunt':'Practice',rtt:0,jitter:0,rate:60};},
     open(enter) {
-      mode=ArenaRules.find(enter.mode).key;
+      hunt=enter.hunt===true;
+      mode=hunt?'teams':ArenaRules.find(enter.mode).key;
+      if(hunt){count=8;strength=0;}
       names[0]=enter.name || 'Lime';
       configure();
       worldReady=prepareWorld().catch(()=>{if(!stopped)channel.lost();});
-      channel.receive({type:'welcome',id:0,code:'',practice:true});
+      channel.receive({type:'welcome',id:0,code:'',practice:true,hunt});
       publish();
     },
     async send(data) {
@@ -284,15 +376,21 @@ function practiceChannel(loadWorld=async()=>{
         loaded=peers[0].loaded=true;publish();
       }
       if (data.type==='setup' && !game) {
-        count=clamp(+data.count,2,8);strength=clamp(+data.strength,0,2);
+        count=hunt?8:clamp(+data.count,2,8);
+        if(Number.isFinite(+data.strength))strength=clamp(+data.strength,0,2);
         configure();publish();
       }
       if (data.type==='ready' && loaded && (phase==='lobby' || phase==='end')) {
         round++;ack=0;input=mark=null;queued.length=0;
         phase='countdown';
-        agents=peers.map(()=>({enemy:-1}));
-        game=ArenaGame.createDuel(map,null,peers.map((p,i)=>i),mode,[data.weapon],ArenaGame.seedFor(session,round));
-        patrol=game.peek().map(({x,z})=>({x,z}));
+        agents=peers.map((_,i)=>({enemy:-1,clues:[],sector:i,visits:0,arriveBy:2400}));
+        game=ArenaGame.createDuel(map,null,peers.map((p,i)=>i),mode,[data.weapon],ArenaGame.seedFor(session,round),
+          hunt?{hunt:true}:undefined);
+        patrol=[];
+        if(hunt) {
+          patrol=game.peek().map((p,i)=>route.search(p,i));
+          circuit=searchCircuit();
+        }
         bases=game.markers.flags.map(f=>({...f}));
         last=performance.now();deadline=last+3000;
         publish();

@@ -4,9 +4,17 @@ const assert=require('node:assert/strict');
 const bench=require('../tools/bench-arena');
 const {TICK_RATE,WEAPONS}=require('../server/duel');
 const {GRAVITY}=require('../src/arena/movement');
+const spawns=require('../src/arena/spawns');
 
 const gun=WEAPONS[1];
 const controls={weapon:1,aim:true,yaw:0,pitch:1.09,right:0,forward:0};
+function courtLane(t) {
+  // Normal starts hide rivals behind cover. Use the original court pads
+  // for an 80-unit sight line and a clear eastbound run without pickups.
+  t.mock.method(spawns,'roundArea',({cx,cz})=>({
+    x:cx,z:cz,starts:[0,1,2],goals:[],supplies:[]
+  }));
+}
 function client(delay,jitter,drive) {
   const replies=[],shots=[],events=new Map();
   let previousTick=-1;
@@ -25,9 +33,7 @@ function client(delay,jitter,drive) {
 }
 
 test('a slow peer can stall and recover while rivals keep moving and firing through a reload',async t=>{
-  // The room code also chooses a starting lane. Keep this reload test on
-  // a lane where the runner cannot collect ammunition during the burst.
-  t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(0));
+  courtLane(t);
   const start=42;
   const shooter=client(48,12,(n,display)=>{
     const input={...controls,fire:n>=start && n<270};
@@ -90,8 +96,7 @@ test('a slow peer can stall and recover while rivals keep moving and firing thro
 });
 
 test('a moving rival stays hittable from a delayed rendered pose with finite flight time',async t=>{
-  // Keep the eastbound run clear of walls and pickups throughout the burst.
-  t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(23));
+  courtLane(t);
   const start=40;
   for(const [delay,spread] of [[146,38],[200,34]]) {
     const shooter=client(delay,spread,(n,display)=>{

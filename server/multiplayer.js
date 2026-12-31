@@ -1,7 +1,7 @@
 'use strict';
 const {WebSocketServer, WebSocket} = require('ws');
 const {Room, roomCode, TICK_RATE, VERSION, MAX_PLAYERS} = require('./rooms');
-const {performance} = require('node:perf_hooks');
+const {performance, createHistogram} = require('node:perf_hooks');
 const {networkInterfaces} = require('node:os');
 
 function lanHosts() {
@@ -15,12 +15,31 @@ function attachMultiplayer(server, world, {maxRooms = 128, origin = '', lan = fa
   const owners = new WeakMap();
   const sockets = new WebSocketServer({noServer: true, maxPayload: 2048, perMessageDeflate: false, closeTimeout: 5000});
   const publicOrigin = origin ? new URL(origin).origin : '';
+  const tickWork = createHistogram();
+  sockets.takeTickStats = () => {
+    const stats = {
+      ticks: tickWork.count,
+      tickWorkP95Ms: tickWork.count ? Math.round(tickWork.percentile(95) / 10000) / 100 : 0,
+    };
+    tickWork.reset();
+    return stats;
+  };
+  let draining = false;
+  sockets.drainRooms = () => { draining = true; };
+  sockets.gameStats = () => {
+    let seats = 0, connected = 0;
+    for (const room of rooms.values()) for (const seat of room.seats) {
+      if (seat) seats++;
+      if (seat?.send) connected++;
+    }
+    return {rooms: rooms.size, maxRooms, seats, connected, draining};
+  };
   server.on('upgrade', (req, socket, head) => {
     let allowed = false;
     try {
       const from = new URL(req.headers.origin);
       allowed = ['https:', 'http:'].includes(from.protocol) &&
-        (publicOrigin ? from.origin === publicOrigin : from.host === req.headers.host);
+        (publicOrigin ? req.headers.origin === publicOrigin : from.host === req.headers.host);
     } catch {}
     // Even at capacity, allow a room's worth of handshakes to replace stale sockets.
     if (req.url !== '/ws' || !allowed || sockets.clients.size >= (maxRooms + 1) * MAX_PLAYERS) {
@@ -70,6 +89,7 @@ function attachMultiplayer(server, world, {maxRooms = 128, origin = '', lan = fa
       if (!seat) {
         if (data.type !== 'enter' || data.version !== VERSION) return error('Refresh to join with the current game version.');
         if (data.create === true) {
+          if (draining) return error('Server maintenance. Please try again in a few minutes.');
           if (rooms.size >= maxRooms) return error('All rooms are busy. Try again in a few minutes.');
           let code;
           do { code = roomCode(); } while (rooms.has(code));
@@ -123,6 +143,7 @@ function attachMultiplayer(server, world, {maxRooms = 128, origin = '', lan = fa
     const target = Math.floor(now * TICK_RATE / 1000);
     lastTick = Math.max(lastTick, target - 3);
     while (lastTick < target) {
+      const started = performance.now();
       const next = ++lastTick * 1000 / TICK_RATE;
       for (const [code, room] of rooms) {
         if (now - room.activity > 30 * 60_000) {
@@ -133,6 +154,7 @@ function attachMultiplayer(server, world, {maxRooms = 128, origin = '', lan = fa
         room.advance(next);
         if (room.seats.every(s => !s)) rooms.delete(code);
       }
+      tickWork.record(Math.max(1, Math.round((performance.now() - started) * 1e6)));
     }
   }
   function schedule() {

@@ -18,15 +18,16 @@ const noop=()=>{};
 // Rendering is inert. The audio tests inspect the mixer after these calls.
 async function session(game=ArenaGame.createDuel(world)) {
   let frame,now=1000;
-  const inputs=[],keys={},elements={},sounds=[];
+  const inputs=[],keys={},elements={},sounds=[],pointer={};
   const canvas=new Proxy({},{get:()=>noop});
-  const element=()=>({dataset:{},classList:{add:noop,remove:noop,toggle:noop},
+  const element=()=>({dataset:{},classList:{add:noop,remove:noop,toggle:noop,contains:()=>false},
     style:{setProperty:noop},firstElementChild:{style:{}},getContext:()=>canvas,
     focus:noop,addEventListener:noop,setAttribute:noop,append:noop,replaceChildren:noop});
   const create=runInNewContext(script+'\ncreatePlay',{
     ArenaGame,ArenaMotion,ArenaPrediction,ArenaRules,ArenaGear,ArenaPose,clearTimeout,
     innerWidth:1280,innerHeight:720,
-    document:{body:element(),getElementById:id=>elements[id]??=element(),
+    document:{body:element(),getElementById:id=>elements[id]??=(id==='game'?
+      {...element(),addEventListener:(name,fn)=>{pointer[name]=fn;}}:element()),
       addEventListener:noop,createElement:element,createElementNS:element},
     fetch:async()=>({ok:true,json:async()=>world}),matchMedia:()=>({matches:false}),
     performance:{now:()=>now},addEventListener:(name,fn)=>{keys[name]=fn;},
@@ -35,6 +36,7 @@ async function session(game=ArenaGame.createDuel(world)) {
     createDebris:()=>({brass:noop,impact:noop,update:noop})
   });
   const sound={listen:noop,setWorld:noop,step:noop,play:name=>sounds.push(name),
+    drawWeapon:slot=>sounds.push('draw '+slot),
     shot:(slot,pos,source)=>sounds.push('shot '+slot+' '+(pos?source:'local')),
     cancelMagazine:()=>sounds.push('cancel'),magazineChange:()=>sounds.push('reload')};
   const play=create(cmd=>inputs.push(cmd),noop,sound,noop);
@@ -48,8 +50,39 @@ async function session(game=ArenaGame.createDuel(world)) {
   const press=code=>keys.keydown({code,preventDefault:noop});
   receive(0);draw(0);sounds.length=0;
   const release=code=>keys.keyup({code});
-  return {draw,press,release,receive,sounds,inputs,elements};
+  function finger(type,id,x,y,button='fire') {
+    const target={closest:selector=>selector==='button'?elements[button]:null};
+    pointer['pointer'+type]({pointerType:'touch',pointerId:id,clientX:x,clientY:y,target,button:0});
+  }
+  return {draw,press,release,receive,sounds,inputs,elements,finger};
 }
+
+test('a tap shorter than a frame fires once at the initial bearing, not the end of the drag',async()=>{
+  const f=await session();
+  f.draw(17);
+  const initial=f.inputs.at(-1);
+  f.finger('down',1,600,240);
+  f.finger('move',1,662,210);
+  f.finger('up',1,662,210);
+  f.draw(84);
+  const shots=f.inputs.filter(c=>c.fire);
+  assert.equal(shots.length,1);
+  assert.equal(shots[0].yaw,initial.yaw);
+  assert.equal(shots[0].pitch,initial.pitch);
+  assert.ok(Math.abs(f.inputs.at(-1).yaw-initial.yaw)>.1);
+  assert.equal(f.inputs.at(-1).fire,false);
+});
+
+test('cancelling a slide onto Fire before the next frame discards the queued shot and aim',async()=>{
+  const f=await session();
+  f.elements.fire.getBoundingClientRect=()=>({left:570,top:210,width:60,height:60});
+  f.finger('down',2,540,185,'aim');
+  f.finger('move',2,600,240,'aim');
+  f.finger('cancel',2,600,240,'aim');
+  f.draw(84);
+  assert.equal(f.inputs.length,5);
+  assert.ok(f.inputs.every(c=>!c.fire && !c.aim));
+});
 
 test('one jump has one takeoff sound across a five-tick frame',async()=>{
   const f=await session();
@@ -137,11 +170,11 @@ test('a spent grenade is silent on repeated keyboard and network messages',async
 test('remote swap, reload, jump, toss and blast are heard once per action',async()=>{
   const game=ArenaGame.createDuel(world),f=await session(game);
   game.step([null,{weapon:5,jump:true}]);f.receive(17);f.receive(0);
-  assert.deepEqual(f.sounds,['belt','jump']);
+  assert.deepEqual(f.sounds,['draw 5','jump']);
   for(let i=0;i<17;i++)game.step();
   game.peek()[1].ammo--;
   game.step([null,{reload:true}]);f.receive(300);f.receive(0);
-  assert.deepEqual(f.sounds,['belt','jump','belt']);
+  assert.deepEqual(f.sounds,['draw 5','jump','belt']);
   game.throwFrom(1,{yaw:Math.PI,pitch:.1});f.receive(17);f.receive(0);
   assert.deepEqual(f.sounds.slice(-2),['pinpull','toss']);
   for(let i=0;i<ArenaGame.FRAG_FUSE;i++)game.step();
@@ -151,12 +184,12 @@ test('remote swap, reload, jump, toss and blast are heard once per action',async
 });
 
 test('distinct handling follows the chosen weapon and a switch cancels local reload foley',async()=>{
-  for (const [slot,clip] of ['equip','smallDraw','rack','bolt','smallDraw','belt'].entries()) {
+  for (const slot of ArenaGame.WEAPONS.keys()) {
     const game=ArenaGame.createDuel(world);
     Object.assign(game.peek()[0],ArenaGame.freshArms((slot+1)%6),{ammo:1,reload:45});
     const f=await session(game);
     f.press('Digit'+(slot+1));f.draw(18);
-    assert.deepEqual(f.sounds.slice(0,2),['cancel',clip]);
+    assert.deepEqual(f.sounds.slice(0,2),['cancel','draw '+slot]);
   }
 });
 

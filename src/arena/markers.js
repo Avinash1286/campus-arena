@@ -1,7 +1,6 @@
 'use strict';
 
-// World-space objective beacons, squad markers and their matching radar
-// symbols. Markers are for navigation. They never disclose unseen opponents.
+// World-space objective beacons, visible player names and radar symbols.
 function createArenaMarkers(canvas) {
   const g=canvas.getContext('2d');
   const {TEAM_NAMES,TEAM_COLORS}=ArenaRules;
@@ -149,7 +148,7 @@ function createArenaMarkers(canvas) {
   // Read actual control bounds only on resize. This includes the phone's
   // safe-area insets without duplicating the landscape CSS in the renderer.
   let layout;
-  function measure(W,H) {
+  function measure(W,H,teams) {
     const boxes=[{x:0,y:0,w:14,h:14}];
     const find=id=>canvas.ownerDocument?.getElementById(id);
     const bounds=id=>find(id)?.getBoundingClientRect();
@@ -158,31 +157,63 @@ function createArenaMarkers(canvas) {
     const right=(bounds('menu')?.right??W-20)-W/2;
     const top=(bounds('objective')?.top??(short?56:88))+(short?22:26)-H/2;
     const bottom=Math.min(bounds('ammo')?.top??H,H-(short?68:92))-H/2-2;
-    for(const id of ['radar','net','feed','compass','pad','fire','jump','aim','duck','toss','nextGun','hint']) {
+    for(const id of ['radar','net','feed','compass','pad','fire','jump','aim','duck','toss','nextGun','hint',
+      'duelScore','banner','menu','view']) {
       const el=find(id);
       const rect=el?.getBoundingClientRect();
       if(!rect?.width || !rect.height)continue;
       if(id==='radar')left=rect.left-W/2;
       const w=rect.width/2,h=rect.height/2;
-      boxes.push({x:rect.left+w-W/2,y:rect.top+h-H/2,w,h,el:id==='feed'||id==='hint'?el:null});
+      boxes.push({x:rect.left+w-W/2,y:rect.top+h-H/2,w,h,el:id==='feed'||id==='hint'||id==='banner'?el:null});
     }
-    return {W,H,boxes,left,right,top,bottom};
+    return {W,H,boxes,left,right,top,bottom,teams};
+  }
+  // Cache text metrics by seat. A repeated nickname gets a seat suffix
+  // that survives truncation, including on phone screens.
+  const names=[];
+  function nameplate(i,peers,compact) {
+    const name=peers[i]?.name || 'Player '+(i+1);
+    const duplicate=peers.some((peer,j)=>j!==i && peer?.name===name);
+    const cached=names[i];
+    if(cached && cached.name===name && cached.compact===compact && cached.duplicate===duplicate)return cached;
+    const suffix=duplicate?' #'+(i+1):'';
+    const limit=compact?90:126;
+    let text=name+suffix,width=g.measureText(text).width;
+    if(width>limit) {
+      const chars=Array.from(name);
+      do {
+        chars.pop();
+        text=chars.join('')+'…'+suffix;
+        width=g.measureText(text).width;
+      } while(width>limit && chars.length);
+    }
+    return names[i]={name,compact,duplicate,text,w:Math.ceil(width/2)+8};
+  }
+  // Trace to the actual eyes, not the empty space above a crouched player.
+  function sight(walker,world,from,to) {
+    const dx=to.x-from.x,dy=to.y-from.y,dz=to.z-from.z;
+    const d=Math.hypot(dx,dy,dz);
+    return d>.5 && ArenaMotion.trace(walker,world,from,[dx/d,dy/d,dz/d],d)>=d;
   }
   let visible=false;
-  function draw(me,players,fx,match,peers,quality) {
-    if(!match.teamScores) {
+  function draw(me,players,fx,match,peers,quality,walker,world) {
+    const teams=!!match.teamScores;
+    const canSee=walker && world && !me.respawn && !me.away && me.hp!==0;
+    if(!teams && !canSee) {
       if(visible) {
         g.setTransform(1,0,0,1,0,0);g.clearRect(0,0,canvas.width,canvas.height);visible=false;
       }
       return '';
     }
-    visible=true;
     const W=canvas.clientWidth,H=canvas.clientHeight;
     const ratio=Math.min(1.5,devicePixelRatio||1);
     if(canvas.width!==Math.round(W*ratio))canvas.width=Math.round(W*ratio);
     if(canvas.height!==Math.round(H*ratio))canvas.height=Math.round(H*ratio);
     g.setTransform(ratio,0,0,ratio,W*ratio/2,H*ratio/2);
-    g.clearRect(-W/2,-H/2,W,H);
+    // Most free-for-all frames have no visible opponent. Avoid clearing
+    // an already transparent, full-resolution overlay on every such frame.
+    if(visible)g.clearRect(-W/2,-H/2,W,H);
+    visible=teams;
     const {view,optic}=fx,lite=quality==='lite';
     const focal=H*(lite?.675:.6975)*Math.min(1,Math.max(lite?.62:.66,W/H));
     const unit=Math.min(W,H),cx=(optic?.x||0)*unit,cy=(optic?.y||0)*unit;
@@ -205,7 +236,7 @@ function createArenaMarkers(canvas) {
     }
     const c=Math.cos(view.yaw),s=Math.sin(view.yaw),u=Math.sin(view.pitch),v=Math.cos(view.pitch);
     const compact=H<=520 || W<=740;
-    if(layout?.W!==W || layout.H!==H)layout=measure(W,H);
+    if(layout?.W!==W || layout.H!==H || layout.teams!==teams)layout=measure(W,H,teams);
     const boxes=layout.boxes.filter(b=>!b.el || b.el.firstChild);
     const badgeBoxes=[];
     function project(x,y,z,clamp=false,ringZoom=0) {
@@ -303,9 +334,9 @@ function createArenaMarkers(canvas) {
       g.stroke();
       if(optic)g.restore();
     }
-    const {zones,flags,badges,next}=match.objectives;
+    const {zones=[],flags=[],badges=[],next}=teams?match.objectives:{};
     const time=ms=>Math.max(0,Math.ceil(ms/60))+'s';
-    let status=TEAM_NAMES[me.team]+' team';
+    let status=teams?TEAM_NAMES[me.team]+' team':'';
     if(match.mode==='posts')status='Claim the three posts';
     if(match.mode==='shift')status='Zone moves in '+time(next-match.tick);
     if(match.mode==='collect')status='Collect '+TEAM_NAMES[1-me.team]+' badges';
@@ -338,28 +369,60 @@ function createArenaMarkers(canvas) {
       status=enemy.carrier===fx.id?(own.home?'Return to your flag':'Recover your own flag'):
         !own.home ? 'Recover your flag' : enemy.carrier!==-1?'Escort the flag':'Take the '+TEAM_NAMES[1-me.team]+' flag';
     }
-    for(const b of fx.marks||[])label(b,2.3,'',pingTone,true,compact?8:11);
+    if(teams)for(const b of fx.marks||[])label(b,2.3,'',pingTone,true,compact?8:11);
+    if(me.away || me.respawn || me.hp===0)return status;
+    const tags=[];
     for(const [i,p] of players.entries()) {
-      if(i===fx.id || !p || p.away || p.respawn || p.team!==me.team) continue;
+      if(i===fx.id || !p || p.away || p.respawn || p.hp===0 || peers[i]?.connected===false)continue;
+      const ally=teams && p.team===me.team;
       const screen=project(p.x,p.y+2.33,p.z);
-      if(!screen || screen.edge) continue;
-      const {x,y}=screen;
-      // Keep an ally's triangle when aiming at them. Only the optional
-      // name needs to yield to the reticle (the first reserved box).
-      if(!fits(screen.through,x,y-3.5,7,4) || !free(boxes,x,y-3.5,7,4,1))continue;
-      boxes.push({x,y:y-3.5,w:7,h:4});
-      g.fillStyle=color(me.team);g.strokeStyle='#17292f';g.lineWidth=2;
-      g.beginPath();g.moveTo(x-6,y-7);g.lineTo(x+6,y-7);g.lineTo(x,y);g.closePath();g.stroke();g.fill();
-      if(!compact && Math.hypot(p.x-me.x,p.z-me.z)<112) {
-        g.textAlign='center';g.font='bold 12px sans-serif';g.fillStyle='white';
-        const name=peers[i]?.name||'Ally';
-        const w=Math.min(104,g.measureText(name).width)/2+1;
-        const cx=Math.min(layout.right-w,Math.max(layout.left+w,x));
-        if(!fits(screen.through,cx,y-17,w,7) || !free(boxes,cx,y-17,w,7))continue;
-        boxes.push({x:cx,y:y-17,w,h:7});
-        g.strokeText(name,cx,y-11,104);g.fillText(name,cx,y-11,104);
-      }
+      if(!screen || screen.edge)continue;
+      const d=Math.hypot(p.x-view.x,p.y-view.y,p.z-view.z);
+      const range=screen.through?340:220;
+      // The shoulder camera and the player's eyes must both clear cover.
+      // A teammate behind a wall keeps only the familiar navigation arrow.
+      const head=project(p.x,p.y,p.z);
+      const show=canSee && d<range && head && head.through===screen.through &&
+        sight(walker,world,view,p) && (!view.distance || sight(walker,world,me,p));
+      if(!ally && !show)continue;
+      tags.push({i,screen,show,ally,d,range,tone:fx.colors?.[i]||color(p.team)});
     }
+    if(!tags.length)return status;
+    // A nearer target owns the anchor if two heads overlap in projection.
+    tags.sort((a,b)=>a.d-b.d);
+    g.save();
+    g.font='bold '+(compact?11:13)+'px sans-serif';
+    g.textAlign='center';g.textBaseline='middle';
+    const h=compact?9:10;
+    for(const {i,screen,show,ally,d,range,tone} of tags) {
+      const x=screen.x,y=Math.abs(x)<22 && Math.abs(screen.y)<16?-16:screen.y;
+      if(!fits(screen.through,x,y-3.5,7,4) || !free(boxes,x,y-3.5,7,4,1))continue;
+      visible=true;
+      const alpha=Math.min(1,(range-d)/(range*.2));
+      g.globalAlpha=ally?1:alpha;
+      boxes.push({x,y:y-3.5,w:7,h:4});
+      g.fillStyle=tone;g.strokeStyle='#07151d';g.lineWidth=2;
+      g.beginPath();g.moveTo(x-6,y-7);g.lineTo(x+6,y-7);g.lineTo(x,y);g.closePath();g.stroke();g.fill();
+      if(!show)continue;
+      const {text,w}=nameplate(i,peers,compact);
+      const cx=Math.min(layout.right-w,Math.max(layout.left+w,x));
+      // Lift the plate just enough to keep the reticle clear at long range.
+      let cy=y-10-h;
+      if(cy<h && Math.abs(cx)<w+16)cy=Math.min(cy,-h-16);
+      if(cy-h<layout.top || cy+h>layout.bottom || Math.abs(cx-x)>w-6 ||
+         !fits(screen.through,cx,cy,w,h) || !free(boxes,cx,cy,w,h))continue;
+      boxes.push({x:cx,y:cy,w,h});
+      g.globalAlpha=alpha;
+      g.fillStyle='#05151eee';
+      g.beginPath();
+      if(g.roundRect)g.roundRect(cx-w,cy-h,w*2,h*2,5);
+      else g.rect(cx-w,cy-h,w*2,h*2);
+      g.fill();
+      g.fillStyle=tone;
+      g.fillRect(cx-w+3,cy-h+4,2,h*2-8);
+      g.fillStyle='#fff';g.fillText(text,cx+1.5,cy+.5);
+    }
+    g.restore();
     return status;
   }
   return {draw,radar,bearing};

@@ -18,14 +18,17 @@ function createPlay(send,leave,sound,stats) {
   const markers=createArenaMarkers($('markers'));
   let rendererType='3d',currentMode=ArenaRules.find('solo'),colors=ARENA_COLORS;
   let world,walker,renderer,active=false,model,latest,id,round,auth,session=0,roaming=false;
-  let yaw=0,pitch=0,slot=0,menu=false,third=false,touch=matchMedia('(pointer:coarse)').matches;
+  const handheld=matchMedia('(pointer:coarse)').matches;
+  let yaw=0,pitch=0,slot=0,menu=false,third=false,touch=handheld;
   let aimLock=false,duckLock=false,sensitivity=1,lookKick=0,swayX=0,swayY=0;
   let trigger=false,tap=false,reload=false,jump=false,scope=false;
   let drag,stick,firePointer,moveX=0,moveZ=0,pickTimer,pickPointer,dismissPicker=false;
+  let scopePointer,firstPress,jumpPointer,padRect,padDirty=false,sprinting=false;
+  const pad=$('pad'),aimButton=$('aim'),fireButton=$('fire');
   let anim,lastFrame,acc=0,lastShot=0,lastEvent=0,lastTag=0,shownFeed='',shownScore='',nextHUD=0;
   let hit=-1e6,hurt=-1e6,hurtYaw=0,tagged=-1e6,fired=-1e6,tagName='',kick=0,land=0;
   let recovery=1,damageTarget=-1,damageAmount=0,damageCritical=false;
-  let lastSupport,stepOffset=0;
+  let lastSupport,stepOffset=0,roamBoom,lowDetail=false;
   let zoom=0,lastBob=0,elapsed=0,lastCount=0,frameAverage=16,tablePinned=false;
   let flybyAt=0,objectiveAt=0;
   const stoneShots=new Int32Array(8),vestShots=new Int32Array(8),impactShots=new Int32Array(8);
@@ -87,7 +90,7 @@ function createPlay(send,leave,sound,stats) {
     if (quality==='lite') return lite();
     const target=canvas();
     try {
-      const gl=target.getContext('webgl2',{alpha:false,antialias:true,powerPreference:'high-performance'});
+      const gl=target.getContext('webgl2',{alpha:false,antialias:!(handheld && quality==='auto'),powerPreference:'high-performance'});
       if (!gl) return lite();
       const ext=gl.getExtension('WEBGL_debug_renderer_info');
       const software=ext && /swiftshader|llvmpipe|software rasterizer/i.test(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL));
@@ -127,7 +130,7 @@ function createPlay(send,leave,sound,stats) {
     put('camera',third?'Third person':'First person');
   }
   function changeMode() {
-    third=!third;showMode();
+    third=!third;roamBoom=undefined;showMode();
     if (!roaming) save('arena-view',third?'3':'1');
     sound.play('click',.18);
   }
@@ -154,7 +157,11 @@ function createPlay(send,leave,sound,stats) {
     closePicker();
     keys.clear();touchButtons.clear();moveX=moveZ=0;drag=stick=firePointer=null;
     tap=trigger=scope=reload=jump=false;duckLock=aimLock=false;
-    $('pad').firstElementChild.style.transform='';
+    scopePointer=firstPress=jumpPointer=padRect=null;
+    sprinting=padDirty=false;
+    pad.firstElementChild.style.transform='';
+    pad.classList.remove('running','moving');
+    fireButton.classList.remove('tracking','slideTarget');
     $('duck').setAttribute('aria-pressed','false');$('aim').setAttribute('aria-pressed','false');
     showScores(false);
   }
@@ -228,7 +235,7 @@ function createPlay(send,leave,sound,stats) {
   $('duck').onclick=()=>{$('duck').setAttribute('aria-pressed',String(duckLock=!duckLock));};
   $('toss').onclick=()=>action('throw');
   $('ping').onclick=()=>action('pingMark');
-  $('jump').onpointerdown=e=>{jump=true;e.preventDefault();};
+  $('jump').onpointerdown=e=>{jump=true;jumpPointer=e.pointerId;e.preventDefault();};
   // Browsers can omit click while another finger holds the stick. Handle
   // HUD taps once, on release over the original control. Leave menu
   // scrolling, mouse clicks and keyboard activation to the browser.
@@ -239,7 +246,8 @@ function createPlay(send,leave,sound,stats) {
       const button=t.target.closest(control);
       if (!button || overlay.contains(button)) continue;
       e.preventDefault();
-      if (button.id!=='fire' && button.id!=='jump') touchButtons.set(t.identifier,button);
+      // Aim supports a continuous slide to Fire. Its pointerup owns the tap.
+      if (button!==fireButton && button!==aimButton && button.id!=='jump') touchButtons.set(t.identifier,button);
     }
   },{passive:false});
   for (const type of ['touchend','touchcancel']) game.addEventListener(type,e=>{
@@ -253,7 +261,11 @@ function createPlay(send,leave,sound,stats) {
     }
   },{passive:false});
   addEventListener('blur',clear);
-  document.addEventListener('visibilitychange',clear);
+  document.addEventListener('visibilitychange',()=>{
+    clear();
+    // Never replay a burst of old actions after a background tab wakes up.
+    if (active) {lastFrame=performance.now();acc=0;}
+  });
   document.addEventListener('pointerlockchange',()=>{
     if (active && !document.pointerLockElement && !menu && !touch) {clear();toggleMenu(true);}
   });
@@ -264,7 +276,7 @@ function createPlay(send,leave,sound,stats) {
     }
     if (menu) {
       if (e.code==='Tab') {
-        const controls=Array.from(overlay.querySelectorAll('button,input')).filter(el=>!el.hidden && !el.disabled);
+        const controls=Array.from(overlay.querySelectorAll('button,input,select')).filter(el=>!el.hidden && !el.disabled);
         const index=controls.indexOf(document.activeElement);
         e.preventDefault();
         controls[(index+(e.shiftKey ? -1 : 1)+controls.length)%controls.length]?.focus();
@@ -274,7 +286,7 @@ function createPlay(send,leave,sound,stats) {
     if (['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Tab'].includes(e.code)) e.preventDefault();
     keys.add(e.code);
     if (e.repeat) return;
-    if (e.code==='Space') jump=true;
+    if (e.code==='Space') {jump=true;jumpPointer=null;}
     if (e.code==='KeyV') changeMode();
     if (e.code==='KeyG') $('bounce').click();
     if (e.code==='KeyM') $('mute').click();
@@ -299,17 +311,41 @@ function createPlay(send,leave,sound,stats) {
     if (menu || performance.now()-lastWheel<120) return;
     lastWheel=performance.now();choose((slot+(e.deltaY>0?1:WEAPONS.length-1))%WEAPONS.length);
   });
+  addEventListener('resize',()=>{padRect=null;});
   function push(e) {
-    const pad=$('pad'),rect=pad.getBoundingClientRect();
+    const rect=padRect||=pad.getBoundingClientRect();
+    if(!rect.width || !rect.height)return;
     const x=(e.clientX-rect.x)/rect.width-.5,y=(e.clientY-rect.y)/rect.height-.5;
-    const scale=Math.max(Math.hypot(x,y),.31);
-    moveX=x/scale;moveZ=-y/scale;
-    pad.firstElementChild.style.transform='translate('+moveX*66+'%,'+(-moveZ*66)+'%)';
+    // Radial dead zone and continuous analog travel. A little hysteresis
+    // keeps a thumb near the sprint threshold from switching every frame.
+    const radius=Math.hypot(x,y);
+    const strength=clamp((radius-.05)/.26,0,1);
+    const scale=radius ? strength*(.68+.32*strength)/radius : 0;
+    moveX=x*scale;moveZ=-y*scale;
+    sprinting=moveZ>.2 && radius>(sprinting ? .26 : .30);
+    padDirty=true;
+  }
+  function drawPad() {
+    padDirty=false;
+    pad.firstElementChild.style.transform=stick==null?'':'translate3d('+moveX*66+'%,'+(-moveZ*66)+'%,0)';
+    pad.classList.toggle('moving',stick!=null);
+    pad.classList.toggle('running',sprinting && !aimLock && !scopePointer && !trigger && !duckLock);
+  }
+  function startFire(point) {
+    trigger=true;
+    firePointer=point;
+    if (!point.touch) {tap=true;return;}
+    // Preserve a quick press between two slow frames. Subsequent rounds
+    // track the live thumb, even if the first frame advances several ticks.
+    firstPress??={id:point.id,yaw,pitch,weapon:slot,aim:aimLock||!!scopePointer};
+    fireButton.classList.add('tracking');
+    padDirty=true;
   }
   game.addEventListener('contextmenu',e=>e.preventDefault());
   game.addEventListener('pointerdown',e=>{
     if (menu || !active || e.target.closest('#table') || game.classList.contains('picking')) return;
-    touch=e.pointerType!=='mouse';
+    const finger=e.pointerType!=='mouse';
+    touch=finger;
     if (!touch && e.button===1) {e.preventDefault();action('pingMark');return;}
     if (!roaming && !touch && e.button===2) {
       if (!e.target.closest('button')) {scope=true;lock();}
@@ -317,18 +353,26 @@ function createPlay(send,leave,sound,stats) {
     }
     if (e.button!==0) return;
     const button=e.target.closest('button');
-    if (button && button.id!=='fire') return;
-    if (e.target.closest('#pad')) {
+    if (finger && button===aimButton && !roaming) {
+      if (scopePointer) return;
+      const rect=fireButton.getBoundingClientRect();
+      scopePointer={id:e.pointerId,cx:rect.left+rect.width/2,cy:rect.top+rect.height/2,
+        radius:rect.width*.53,firing:false};
+      aimButton.setAttribute('aria-pressed','true');
+      fireButton.classList.add('slideTarget');
+      padDirty=true;
+    } else if (button && button!==fireButton) return;
+    else if (e.target.closest('#pad')) {
       if (stick!=null) return;
-      stick=e.pointerId;push(e);
+      padRect=null;stick=e.pointerId;push(e);
     } else {
-      const point={id:e.pointerId,x:e.clientX,y:e.clientY};
+      const point={id:e.pointerId,x:e.clientX,y:e.clientY,touch:finger};
       if (roaming) {
         if (!drag) drag=point;
         if (!touch) lock();
       } else if (button || !touch) {
         if (touch && firePointer) return;
-        trigger=tap=true;firePointer=point;
+        startFire(point);
         if (!touch && !document.pointerLockElement) lock();
       } else if (!drag) drag=point;
     }
@@ -337,13 +381,25 @@ function createPlay(send,leave,sound,stats) {
     }
   });
   game.addEventListener('pointermove',e=>{
-    if (e.pointerId===stick) push(e);
+    if (e.pointerId===stick) return push(e);
+    // Move between the two controls without pulling the sight off target.
+    // The point where the thumb reaches Fire becomes the new look origin.
+    if (scopePointer?.id===e.pointerId && !scopePointer.firing) {
+      if (!firePointer && Math.hypot(e.clientX-scopePointer.cx,e.clientY-scopePointer.cy)<=scopePointer.radius) {
+        scopePointer.firing=true;
+        startFire({id:e.pointerId,x:e.clientX,y:e.clientY,touch:true});
+      }
+      return;
+    }
     // A separate looking finger keeps control while Fire is pressed.
     // Track both positions so releasing either never jumps the aim.
     const point=drag?.id===e.pointerId ? drag : firePointer?.id===e.pointerId ? firePointer : null;
     if (point && !document.pointerLockElement) {
-      const speed=touch?3/Math.min(innerWidth,innerHeight):.004;
-      if (!drag || point===drag) aim((e.clientX-point.x)*speed,(e.clientY-point.y)*speed);
+      if (!drag || point===drag) {
+        const dx=e.clientX-point.x,dy=e.clientY-point.y;
+        const speed=point.touch?3/Math.min(innerWidth,innerHeight):.004;
+        aim(dx*speed,dy*speed);
+      }
       point.x=e.clientX;point.y=e.clientY;
     }
   });
@@ -361,20 +417,38 @@ function createPlay(send,leave,sound,stats) {
     if (e.button===2) scope=false;
     if (e.button===0 && !touch) trigger=false;
   });
-  for(const name of ['pointerup','pointercancel']) game.addEventListener(name,e=>{
+  for(const name of ['pointerup','pointercancel','lostpointercapture']) game.addEventListener(name,e=>{
+    if(name==='lostpointercapture' && e.pointerType==='mouse')return;
     if (pickPointer===e.pointerId) {clearTimeout(pickTimer);pickPointer=null;}
-    if (stick===e.pointerId) {stick=null;moveX=moveZ=0;$('pad').firstElementChild.style.transform='';}
+    const released=name==='pointerup';
+    if (jumpPointer===e.pointerId) {if(!released)jump=false;jumpPointer=null;}
+    if (stick===e.pointerId) {stick=padRect=null;moveX=moveZ=0;sprinting=false;padDirty=true;}
     if (drag?.id===e.pointerId) drag=null;
-    if (e.pointerId===firePointer?.id) {firePointer=null;trigger=false;}
+    if (scopePointer?.id===e.pointerId) {
+      if (released && !scopePointer.firing && document.elementFromPoint(e.clientX,e.clientY)?.closest('button')===aimButton)
+        aimLock=!aimLock;
+      scopePointer=null;
+      aimButton.setAttribute('aria-pressed',String(aimLock));
+      fireButton.classList.remove('slideTarget');
+      padDirty=true;
+    }
+    if (e.pointerId===firePointer?.id) {
+      if (!released && firstPress?.id===e.pointerId) firstPress=null;
+      firePointer=null;trigger=false;
+      fireButton.classList.remove('tracking');
+      padDirty=true;
+    }
   });
   function input() {
     const held=key=>+keys.has(key);
     const forward=clamp(held('KeyW')+held('ArrowUp')-held('KeyS')-held('ArrowDown')+moveZ,-1,1);
     const right=clamp(held('KeyD')-held('KeyA')+moveX,-1,1);
     aim((held('ArrowRight')-held('ArrowLeft'))*.028,0);
-    const command={forward,right,yaw,pitch:clamp(pitch+lookKick,-1.31,1.31),weapon:slot,
-      sprint:!!(held('ShiftLeft')||held('ShiftRight')||Math.hypot(moveX,moveZ)>.94),
-      third,duck:!!(duckLock||held('KeyC')),aim:scope||aimLock,fire:!menu && (trigger||tap||!!held('KeyF')),
+    const press=firstPress;
+    firstPress=jumpPointer=null;
+    const command={forward,right,yaw:press?.yaw??yaw,pitch:clamp((press?.pitch??pitch)+lookKick,-1.31,1.31),weapon:press?.weapon??slot,
+      sprint:!!(held('ShiftLeft')||held('ShiftRight')||sprinting),
+      third,duck:!!(duckLock||held('KeyC')),aim:press?.aim??(scope||aimLock||!!scopePointer),fire:!menu && (trigger||tap||!!press||!!held('KeyF')),
       reload,jump};
     tap=reload=jump=false;
     return command;
@@ -429,6 +503,12 @@ function createPlay(send,leave,sound,stats) {
     put('scoreB',teamScores?teamScores[1-team]:players[enemy]?.score ?? 0);
     put('playerName',teamScores?ArenaRules.TEAM_NAMES[team]:names(msg,id));
     put('enemyName',teamScores?ArenaRules.TEAM_NAMES[1-team]:enemy===undefined?'Open':names(msg,enemy));
+    if (msg.match.hunt) {
+      const remaining=players.slice(1).filter(p=>p.hp>0).length;
+      put('playerName','Defeated');put('scoreA',players.length-1-remaining);
+      put('enemyName','Remaining');put('scoreB',remaining);
+      put('objective',remaining===1?'Last bot':remaining+' bots left');
+    }
     const body=$('table');body.replaceChildren();
     function row(rank,name,points,outs,mine,i,objective) {
       const div=document.createElement('div'),label=document.createElement('span');
@@ -448,7 +528,8 @@ function createPlay(send,leave,sound,stats) {
   let tossAt=-1e6,tossLife=-1,pingAt=-1e6,toastAt=-1e6,notice='',jolt=0;
   let supplies=[],snapshotTime=0,throwTimes=[];
   function action(type) {
-    if (roaming || !active || menu || latest?.phase!=='play' || !auth?.hp || auth.respawn || auth.away) return;
+    if (roaming || !active || menu || latest?.phase!=='play' || !auth?.hp || auth.respawn || auth.away ||
+        (type==='pingMark' && latest.match.hunt)) return;
     const now=performance.now();
     const data={type,round,yaw,pitch:clamp(pitch+lookKick,-1.31,1.31),third};
     if (type==='throw') {
@@ -463,11 +544,7 @@ function createPlay(send,leave,sound,stats) {
     send(data);
   }
   function drawWeapon(weapon,pos=null) {
-    // Point-source foley belongs to the remote player doing the handling.
-    const name=['equip','smallDraw','rack','bolt','smallDraw','belt'][weapon];
-    const speed=[1,1.21,1.12,1.52,.93,1.31][weapon];
-    sound.play(name,pos?.245:.345,speed,pos,.13);
-    if (weapon===1) sound.play('equip',pos?.105:.155,1.36,pos,.06,.065);
+    sound.drawWeapon(weapon,pos);
   }
   function confirmDamage(now,target,amount,critical) {
     if(target===id || !(amount>0))return;
@@ -485,7 +562,7 @@ function createPlay(send,leave,sound,stats) {
     const m=msg.match,prev=first?null:latest.match;
     if (!prev || m.tick!==prev.tick || msg.phase!==latest.phase) snapshotTime=now;
     const map=ArenaGame.layout(world);
-    const cases=map.spawns.area?.(m.area)?.supplies??map.supplies;
+    const cases=m.huntSupplies??map.spawns.area?.(m.area)?.supplies??map.supplies;
     supplies=cases.filter(s=>m.supplies?.[s.id]?.[0]<=m.tick);
     if (!prev || msg.phase!=='play') return;
     for (const [i,p] of m.players.entries()) {
@@ -634,6 +711,7 @@ function createPlay(send,leave,sound,stats) {
     presentMenu(false);
     pingAt=tossAt=toastAt=-1e6;tossLife=-1;jolt=0;throwTimes=[];
     frames=0;lastMeasure=lastFrame=now;lastCount=0;acc=0;nextHUD=0;
+    roamBoom=undefined;frameAverage=16;lowDetail=false;
     hit=hurt=tagged=fired=-1e6;lastSupport=undefined;stepOffset=0;
     shownFeed='';shownScore='';$('feed').replaceChildren();
     steps=[];flashes=[];trails=[];detection=[];supplies=[];
@@ -669,8 +747,9 @@ function createPlay(send,leave,sound,stats) {
       currentMode=ArenaRules.find(msg.match.mode);
       const team=!!msg.match.teamScores;
       colors=team?msg.match.players.map(p=>ArenaRules.TEAM_COLORS[p?.team]||'#aaa'):ARENA_COLORS;
-      put('goal','First to '+currentMode.goal);
-      $('objective').hidden=$('ping').hidden=!team;
+      put('goal',msg.match.hunt?'One life':'First to '+currentMode.goal);
+      $('objective').hidden=!team;
+      $('ping').hidden=!team || !!msg.match.hunt;
       game.classList.toggle('ember',team && mine.team===1);
       model=ArenaPrediction.create(world,id,!!msg.practice);
       lastShot=mine.shots;
@@ -693,6 +772,7 @@ function createPlay(send,leave,sound,stats) {
       // A released tap during countdown should not spend ammo, jump or
       // reload at the horn. A button still held down is read on tick one.
       tap=jump=reload=false;
+      firstPress=jumpPointer=null;
       sound.play('chime',.27,1.3);
     }
     const fresh=model.update(msg,now);
@@ -716,7 +796,7 @@ function createPlay(send,leave,sound,stats) {
     auth=mine;latest=msg;
     if (first)put('banner',msg.phase==='countdown'?Math.max(1,Math.ceil(msg.wait/1000)):'');
     scores(msg);receiveEvents(msg,now);
-    const seconds=Math.ceil(msg.match.ticksLeft/TICK_RATE);
+    const seconds=msg.match.hunt?Math.floor(msg.match.tick/TICK_RATE):Math.ceil(msg.match.ticksLeft/TICK_RATE);
     put('time',Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0'));
     put('hp',mine.hp);$('bar').value=mine.hp;
   }
@@ -831,9 +911,9 @@ function createPlay(send,leave,sound,stats) {
     put('banner',counting ? Math.max(1,Math.ceil(latest.wait/1000)) :
       auth.respawn ? 'Respawn in '+Math.ceil(auth.respawn/TICK_RATE) :
       now-tagged<950 ? 'Tagged '+tagName : '');
-    put('hint',counting ? currentMode.title+' · First to '+currentMode.goal+' '+currentMode.unit : auth.respawn || menu ? '' :
+    put('hint',counting ? (latest.match.hunt?'Campus Hunt · Defeat all 7 bots':currentMode.title+' · First to '+currentMode.goal+' '+currentMode.unit) : auth.respawn || menu ? '' :
       now-toastAt<1300 ? notice : me.reload ? 'Reloading…' : me.protection ? 'Protected until you fire · '+Math.ceil(me.protection/TICK_RATE)+'s' :
-      touch && now<showHint ? 'Drag to aim · Tap ammo to reload' :
+      touch && now<showHint ? 'Slide Aim to Fire · Drag to track' :
       !touch && now<showHint && !document.pointerLockElement ? 'Click to aim · Hold to fire · V to switch view' : '');
     const ready=!!auth.grenades && !auth.respawn && !(tossLife===auth.deaths && now-tossAt<800);
     if ($('toss').dataset.empty!==String(!ready)) {
@@ -892,8 +972,12 @@ function createPlay(send,leave,sound,stats) {
   }
   function draw(now) {
     if (!active) return;
+    if (padDirty)drawPad();
     const dt=roaming && (menu || game.inert) ? 0 : clamp(now-lastFrame,0,100);
-    frameAverage=mix(frameAverage,dt,.04);
+    if (dt>0) {
+      frameAverage=mix(frameAverage,dt,1-Math.exp(-dt/400));
+      lowDetail=frameAverage>(lowDetail?32:38);
+    }
     // Incoming reports can arrive between animation frames. Expose each
     // new flash once even on a display slower than the effect's duration.
     for(let i=0;i<flashes.length;i++) {
@@ -918,6 +1002,18 @@ function createPlay(send,leave,sound,stats) {
     zoom=roaming || ArenaGear.designs[me.weapon].glass || me.equip || me.respawn ? 1 :
       mix(zoom,1+me.ads*(magnification-1),1-Math.exp(-dt/48));
     const cam=roaming?ArenaRoam.camera(walker,world,me,third):camera(walker,world,me,third,me.ads);
+    if (roaming && third) {
+      // Pull in immediately to avoid clipping, ease back out when clear.
+      // Only shorten the collision-tested ray. No lag on changes of aim.
+      const limit=cam.distance;
+      if (roamBoom===undefined || limit<=roamBoom || reduceMotion.matches) roamBoom=limit;
+      else roamBoom=mix(roamBoom,limit,1-Math.exp(-dt/130));
+      if (roamBoom<limit) {
+        const ratio=roamBoom/limit;
+        cam.x=mix(me.x,cam.x,ratio);cam.y=mix(me.y,cam.y,ratio);cam.z=mix(me.z,cam.z,ratio);
+        cam.distance=roamBoom;
+      }
+    }
     const motion=reduceMotion.matches?.18:1;
     // Let the eye follow small terrain steps over a few frames. The feet,
     // physical body, jump arc and the fully aimed sight stay exact.
@@ -935,14 +1031,14 @@ function createPlay(send,leave,sound,stats) {
     if (!third) cam.y+=(.063*lastBob-land)*(1-me.ads)*motion;
     const fx={now,dt,id,floor:walker.floor,roam:roaming,actors:players,view:cam,zoom,third:third && cam.distance>6,bounce,flashes,steps,colors,elapsed,objectives:latest.match.objectives,
       supplies,marks:latest.marks||[],grenades:[],blasts:[],throws:throwTimes.map(t=>now-t),
-      swayX:swayX*motion,swayY:swayY*motion,land:land*motion,low:frameAverage>38,kick,bob:lastBob*motion,
+      swayX:swayX*motion,swayY:swayY*motion,land:land*motion,low:lowDetail,mobile:handheld,kick,bob:lastBob*motion,
       fire:clamp(1-(now-fired)/90,0,1),trails,debris:debris?.update(now,dt,players) || [],damage:clamp(1-(now-hurt)/290,0,1)};
     fx.optic=roaming?null:ArenaPose.optic(me,fx,innerWidth/Math.max(1,innerHeight));
     if(fx.optic)zoom=fx.zoom=1+fx.optic.amount*(magnification-1);
     if (!roaming) projectiles(fx,now);
     renderer.draw(me,players,fx);
-    const objective=!roaming && markers.draw(me,players,fx,latest.match,latest.peers,rendererType);
-    if (objective) put('objective',objective);
+    const objective=!roaming && markers.draw(me,players,fx,latest.match,latest.peers,rendererType,walker,world);
+    if (objective && !latest.match.hunt) put('objective',objective);
     hud(now,me,players,fx.optic);
     if (trails.length && now-trails[0].when>680) trails=trails.filter(t=>now-t.when<=680);
     swayX*=Math.exp(-dt/75);swayY*=Math.exp(-dt/75);

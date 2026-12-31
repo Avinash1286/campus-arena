@@ -11,6 +11,8 @@ SOUND_BANK = 'assets/arena/soundbank.mp3'
 # Lite graphics and loadout renders come from the original parametric meshes in models.js.
 CHECKED = {'src/game/preview.jpg', 'assets/arena/players.webp', 'assets/arena/roam.webp', 'assets/arena/gear.webp', 'assets/arena/loadout.webp'} | {f'assets/textures/{n}' for n in (
     'brick.jpg', 'concrete.jpg', 'grass.jpg', 'plaster.jpg', 'prints.jpg', 'relief_tint.png', 'slate.jpg', 'stone.jpg', 'tarmac.jpg')}
+# Original illustrated menu artwork, reviewed separately from the game meshes.
+CHECKED.add('assets/arena/battle.webp')
 LIMIT = 1_500_000
 PERSONAL = re.compile(rb'[A-Za-z]:[\\/]+Users[\\/]+\w|/home/\w+/|/Users/\w+/|gh[pousr]_\w{30}|-----BEGIN [A-Z ]*PRIVATE KEY')
 

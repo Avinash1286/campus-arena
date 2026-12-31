@@ -1,0 +1,27 @@
+[Unit]
+Description=Campus Arena private CloudFront origin
+After=network.target arena.service
+Wants=arena.service
+
+[Service]
+DynamicUser=true
+StateDirectory=arena-proxy
+WorkingDirectory=/var/lib/arena-proxy
+Environment=HOME=/var/lib/arena-proxy
+EnvironmentFile=/etc/campus-arena/proxy.env
+ExecStart=/usr/local/bin/caddy run --config /etc/campus-arena/Caddyfile --adapter caddyfile
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+CapabilityBoundingSet=
+IPAddressDeny=169.254.169.254/32
+
+[Install]
+WantedBy=multi-user.target

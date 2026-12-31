@@ -42,7 +42,7 @@ function sprite(color=red) {
 async function load(bytes=mesh(),paint) {
   const walker={calls:0,floor(){this.calls++;return .7;}};
   const context={
-    WebAssembly,DecompressionStream,Response,
+    WebAssembly,DecompressionStream,Response,ArenaDaylight:{current:'midday'},
     fetch:async name=>new Response(name==='lite.bin'?gzipSync(bytes):wasm),
     Image:class {
       async decode() {
@@ -72,8 +72,32 @@ async function load(bytes=mesh(),paint) {
     }});
     return out;
   }
-  return {view,walker,begin,show};
+  return {view,walker,begin,show,daylight:context.ArenaDaylight};
 }
+
+test('Lite re-lights a stationary camera, keeps occlusion and restores the original midday frame',async()=>{
+  const {view,daylight,begin,show}=await load(mesh([
+    [-3,2,-12, 3,2,-12, 3,5,-12],
+    [-3,2,-12, 3,5,-12, -3,5,-12]
+  ]));
+  const tile=view.pose(0,sprite()),palette=[];
+  for(const key of ['midday','morning','overcast','golden','night','midday']) {
+    daylight.current=key;
+    begin();
+    const clean=show();
+    palette.push([clean.at(8,1),clean.at(8,5),clean.at(8,7)]);
+    begin();
+    view.figure(tile,0,0,16,12,14,0);
+    assert.equal(show().at(8,5),clean.at(8,5));
+    begin();
+    assert.deepEqual(show().p,clean.p);
+  }
+  assert.deepEqual(palette[0],[sky,brick,terrain]);
+  assert.deepEqual(palette[5],palette[0]);
+  for(let i=0;i<3;i++)assert.equal(new Set(palette.map(samples=>samples[i])).size,5);
+  assert.ok((palette[3][2]&255)>(palette[0][2]&255),'warm terrain at sunset');
+  assert.ok((palette[4][0]&255)<(palette[0][0]&255),'darker night sky');
+});
 
 test('Lite preserves wall occlusion and restores both buffers after animated overlays',async()=>{
   const {view,walker,begin,show}=await load();

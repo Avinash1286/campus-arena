@@ -4,7 +4,7 @@
 // Keep the old pad numbers for in-flight checkpoints and small fixture maps.
 const ArenaSpawns=(()=>{
   const node=typeof module!=='undefined';
-  const {trace}=node?require('./movement.js'):ArenaMotion;
+  const {trace,camera}=node?require('./movement.js'):ArenaMotion;
   const {TRACK}=node?require('./rules.js'):ArenaRules;
   const navigation=node?require('./navigation.js'):ArenaNavigation;
   function seedFor(code,round) {
@@ -39,8 +39,7 @@ const ArenaSpawns=(()=>{
       pads.push([x,z]);byPoint.set(key,i);
       return i;
     };
-    // A duel opens on a clear lane, with equal approach distances. Larger
-    // groups use a rotated ring or two mirrored, staggered team formations.
+    // Retain the original pad order for old checkpoints and fixture maps.
     const originalSize=pads.length;
     const lanes=[];
     for(const u of [-32,-25,-18,-8,0,8,18,25,32]) {
@@ -101,7 +100,8 @@ const ArenaSpawns=(()=>{
       const goals=item.goals.map(place);
       const supplies=item.cases.map((cell,id)=>({...place(cell),id,kind:id&2?'ammo':'shield'}));
       const [a,b]=starts;
-      const x=(pads[a][0]+pads[b][0])/2,z=(pads[a][1]+pads[b][1])/2;
+      const [x,z]=item.focus!==undefined ? point(item.focus) :
+        [(pads[a][0]+pads[b][0])/2,(pads[a][1]+pads[b][1])/2];
       return cache[index]={index,starts,goals,supplies,x,z};
     }
     // Shared temporary arrays hold no match state. Each query fills a
@@ -141,6 +141,31 @@ const ArenaSpawns=(()=>{
     return result;
   }
 
+  // Test eye lines first. Check the whole silhouette only after every
+  // rival fails that cheap test. A lamp post alone is unreliable cover.
+  function exposed(walker,world,p,x,y,z,body) {
+    const dx=x-p.x,dy=y-p.y,dz=z-p.z;
+    function clear(u,h,v) {
+      const d=Math.hypot(u,h,v);
+      return trace(walker,world,p,[u/d,h/d,v/d],d)>=d-1;
+    }
+    if(!body)return clear(dx,dy,dz);
+    // Match the body samples used for the baked opening formations.
+    const scale=1.5/Math.hypot(dx,dz),sx=-dz*scale,sz=dx*scale;
+    return clear(dx,dy+.75,dz) || clear(dx,dy+1,dz) ||
+      clear(dx,dy-3,dz) || clear(dx,dy-5,dz) ||
+      clear(dx+sx,dy-2,dz+sz) || clear(dx-sx,dy-2,dz-sz);
+  }
+  // The shoulder camera can see over a wall or around a doorway even
+  // when the player cannot. Only probe it for sites in the forward arc.
+  function shoulder(walker,world,observer,point) {
+    const {p}=observer,dx=point.x-p.x,dz=point.z-p.z;
+    if(dx*Math.sin(p.yaw)-dz*Math.cos(p.yaw)<Math.hypot(dx,dz)*.38)return false;
+    const view=observer.view??=camera(walker,world,p,true);
+    return view.distance>.1 && (exposed(walker,world,view,point.x,point.y,point.z,false) ||
+      exposed(walker,world,view,point.x,point.y-3,point.z,false));
+  }
+
   // Use a walkable route back to the action, never just straight-line
   // proximity. A building or a fenced courtyard can add a very long detour.
   function chooseCampus(layout,world,players,slot,lastPad,history,markers,tick,seed,sight,area,danger) {
@@ -165,16 +190,22 @@ const ArenaSpawns=(()=>{
       const pick=noise(priority+18);
       focus=pick<.53 ? near(rivals,old) : rivals[Math.floor(noise(priority+41)*rivals.length)];
     } else if(friends.length)focus=near(friends,old);
-    const path=navigation.distances(nav,focus,84,query.steps,query.queue);
+    const path=navigation.distances(nav,focus,74,query.steps,query.queue);
     const {queue}=query,step=nav.step;
     const [lx,lz]=pads[lastPad]||[old.x,old.z];
-    let best=-Infinity,selected=-1;
+    let best=-Infinity,selected=-1,behindCover=-1;
+    const checks=rivals.map(p=>{
+      if(!sight.has(p))sight.set(p,new Map());
+      return {p,cache:sight.get(p)};
+    });
+    const shortlist=[];
+    const target=flags.length?99:zones.length?131:164+noise(priority+54)*56;
     function rank(cell,backup=false) {
       const i=ids[cell];
       if(i<0 || i===lastPad)return;
       const [x,z]=pads[i],distance=q=>(x-q.x)**2+(z-q.z)**2;
       const dead=distance(old),last=(lx-x)**2+(lz-z)**2;
-      if(dead<24**2 || last<23**2)return;
+      if(dead<36**2 || last<32**2)return;
       let gap=Infinity,nearest=Infinity,ally=Infinity;
       for(const p of occupied) {
         const d=distance(p);
@@ -183,7 +214,7 @@ const ArenaSpawns=(()=>{
       }
       for(const p of rivals) {
         const d=Math.min(distance(p),(x-p.x-p.vx*.33)**2+(z-p.z-p.vz*.33)**2);
-        if(d<38**2)return;
+        if(d<68**2)return;
         nearest=Math.min(nearest,d);
       }
       for(const p of friends)ally=Math.min(ally,distance(p));
@@ -196,10 +227,10 @@ const ArenaSpawns=(()=>{
       // Randomize the ideal distance as well as the winning point. Bounded
       // noise lets several similarly good exits share successive spawns.
       const walk=path[cell]*step;
-      const target=flags.length?57:zones.length?83:98+noise(priority+54)*69;
-      let score=38*noise(priority+i*47)-Math.abs(walk-target)*.27-
-        Math.max(0,walk-(zones.length||flags.length?153:210))*.74;
-      score+=Math.min(Math.sqrt(gap),53)*.29+Math.min(Math.sqrt(nearest),91)*.48+
+      if(walk<(flags.length?56:zones.length?80:116))return;
+      let score=34*noise(priority+i*47)-Math.abs(walk-target)*.35-
+        Math.max(0,walk-(zones.length||flags.length?190:252))*.74;
+      score+=Math.min(Math.sqrt(gap),53)*.29+Math.min(Math.sqrt(nearest),126)*.48+
         Math.min(Math.sqrt(dead),87)*.25+Math.min(Math.sqrt(last),100)*.27;
       if(friends.length)score-=Math.max(0,Math.sqrt(ally)-104)*.13;
       if(flags.length) {
@@ -207,7 +238,6 @@ const ArenaSpawns=(()=>{
         const other=area?.goals[1-old.team]||flags[1-old.team];
         score-=Math.max(0,Math.sqrt(distance(focus))-Math.sqrt(distance(other))+12)*1.2;
       }
-      if(score<=best)return;
       for(let j=history.length-1;j>=0;j--) {
         const [used,when,who,dx,dz]=history[j],age=tick-when;
         if(age>2700)break;
@@ -215,54 +245,98 @@ const ArenaSpawns=(()=>{
         if(!backup && who===slot && (used===i || age<900 && d<26**2))return;
         if(d<66**2)score-=(1-Math.sqrt(d)/66)*(who===slot?138:44)*(1-age/3000);
         if(dx!==undefined && age<1050 && (dx-x)**2+(dz-z)**2<42**2)score-=34*(1-age/1050);
-        if(score<=best)return;
       }
-      let y;
-      // Visibility only lowers the score. Cache per enemy and candidate
-      // for the entire wave, never across movement or independent rooms.
-      for(const p of rivals) {
-        let costs=sight.get(p);
-        if(!costs)sight.set(p,costs=new Map());
-        let cost=costs.get(i);
-        if(cost===undefined) {
-          y??=walker.floor([x,z])+world.eye;
-          const dx=x-p.x,dy=y-p.y,dz=z-p.z,dist=Math.hypot(dx,dy,dz);
-          const ray=[dx/dist,dy/dist,dz/dist];
+      shortlist.push({i,score});
+    }
+    // Test the best routes first. The first fully concealed return wins
+    // regardless of how much easier a visible, more direct route would be.
+    function covered() {
+      shortlist.sort((a,b)=>b.score-a.score);
+      for(let j=0;j<Math.min(64,shortlist.length);j++) {
+        const {i,score}=shortlist[j],[x,z]=pads[i];
+        if(!checks.length)return i;
+        const y=walker.floor([x,z])+world.eye;
+        let fallback=score,hidden=true;
+        for(let pass=0;pass<2 && hidden;pass++) for(let k=0;k<checks.length;k++) {
+          const {p,cache}=checks[k];
+          // Cache status per rival for this wave only. A clear line from
+          // any direction disqualifies a site, even with a rival turned away.
+          let status=cache.get(i)??0;
+          if(status===pass) {
+            status=exposed(walker,world,p,x,y,z,pass)?-1:pass+1;
+            cache.set(i,status);
+          }
+          if(status>=0)continue;
+          hidden=false;
+          // Nearby sites often share the same sight line. Try its viewer
+          // first on the next site, without changing the match roster.
+          if(k) [checks[0],checks[k]]=[checks[k],checks[0]];
+          const dx=x-p.x,dz=z-p.z,dist=Math.hypot(dx,dz);
           const facing=(Math.sin(p.yaw)*dx-Math.cos(p.yaw)*dz)/dist;
-          const line=trace(walker,world,p,ray,dist);
-          cost=line<dist-1 ? 0 :
-            34+Math.max(0,1-dist/170)*23+Math.max(0,facing-.18)*98*(1+p.ads*.55);
-          costs.set(i,cost);
+          fallback-=110+Math.max(0,1-dist/170)*23+Math.max(0,facing-.18)*98*(1+p.ads*.55);
+          if(fallback<=best)break;
         }
-        score-=cost;
-        if(score<=best)return;
+        if(hidden) {
+          if(behindCover<0)behindCover=i;
+          const point={x,y,z,pitch:0};
+          // The returning player should have to search, too. The reverse
+          // eye line is identical, but shoulders can peek around a corner
+          // in one direction only, particularly on a simultaneous return.
+          if(checks.some(({p})=>exposed(walker,world,point,p.x,p.y,p.z,true)))continue;
+          point.yaw=exitYaw(layout,point,area||focus);
+          const arriving={p:point};
+          if(!checks.some(o=>shoulder(walker,world,o,point) || shoulder(walker,world,arriving,o.p)))return i;
+          continue;
+        }
+        if(fallback>best){best=fallback;selected=i;}
       }
-      best=score;selected=i;
+      shortlist.length=0;
+      return -1;
     }
-    // Stratified sampling changes the candidate set every life. Only scan
-    // the full reachable pool in unusually crowded or hazardous situations.
-    let n=0;
-    while(n<queue.length && queue[n]!==-1)n++;
-    const stride=Math.max(1,Math.floor(n/240));
-    for(let j=0;j<n;j+=stride) {
-      const k=j+Math.floor(noise(priority+31*j)*Math.min(stride,n-j));
-      rank(queue[k]);
+    // The BFS queue is in walking-distance order. Sample along that order
+    // so a large square cannot crowd out exits on a different street.
+    function sample(start,n,budget) {
+      const stride=Math.max(1,Math.ceil((n-start)/budget));
+      for(let j=start;j<n;j+=stride) {
+        const k=j+Math.floor(noise(priority+31*j)*Math.min(stride,n-j));
+        rank(queue[k]);
+      }
+      return covered();
     }
-    if(selected<0)for(let j=0;j<n;j++)rank(queue[j],true);
-    if(selected<0) {
-      // A complete local blockade still cannot force an overlap. Widen
-      // the path budget instead of dropping the physical safety checks.
-      navigation.distances(nav,focus,65534,query.steps,queue);
+    const count=()=>{const n=queue.indexOf(-1);return n<0?queue.length:n;};
+    const n=count();
+    let hidden=sample(0,n,240);
+    if(hidden>=0)return hidden;
+    // A crossfire can expose the whole local area. Search the next ring
+    // of streets before considering the least exposed fallback.
+    navigation.distances(nav,focus,164,query.steps,queue);
+    const end=count();
+    let mid=n;
+    while(mid<end && path[queue[mid]]<106)mid++;
+    hidden=sample(n,mid,144);
+    if(hidden>=0)return hidden;
+    hidden=sample(mid,end,144);
+    if(hidden>=0)return hidden;
+    // Crossfires around a large open field can reach all the exits. Try
+    // the rest of the connected campus before returning in the open.
+    navigation.distances(nav,focus,65534,query.steps,queue);
+    hidden=sample(end,count(),192);
+    if(hidden>=0)return hidden;
+    if(selected<0 && behindCover<0) {
+      // A complete local blockade still cannot force an overlap. Relax
+      // only the recent-visit exclusion if every sample proved unsafe.
       for(const cell of queue) {
-        if(cell<0)break;
+        if(cell<0 || shortlist.length>=160)break;
         rank(cell,true);
       }
+      hidden=covered();
+      if(hidden>=0)return hidden;
     }
-    return selected;
+    return behindCover>=0 ? behindCover : selected;
   }
 
-  // Keep a direct view of the closest opponent if there's enough space to
-  // run. When behind cover, turn toward a viable way around it instead.
+  // Prefer a clear path into the area. When behind cover, turn toward a
+  // viable way around it instead of pointing straight into a wall.
   function exitYaw(layout,me,other) {
     const yaw=Math.atan2(other.x-me.x,me.z-other.z);
     const {walker,spawns:{nav,query}}=layout;
@@ -276,7 +350,12 @@ const ArenaSpawns=(()=>{
     }
     const direct=reach(yaw);
     if(direct===14)return yaw;
-    const field=navigation.distances(nav,other,84,query.steps,query.queue);
+    // Direction checks also run inside a return search. Keep their BFS
+    // separate from that search and reuse it for peers facing the same goal.
+    const goal=navigation.cell(nav,other);
+    if(!query.heading || query.heading[goal]!==0)
+      query.heading=navigation.distances(nav,other,84,query.heading,query.headingQueue??=new Int32Array(nav.wall.length));
+    const field=query.heading;
     const start=field[navigation.cell(nav,me)];
     let best=direct*7,choice=yaw;
     for(let i=1;i<=8;i++)for(const sign of [-1,1]) {
@@ -375,6 +454,6 @@ const ArenaSpawns=(()=>{
     }
     return selected<0?lastPad:selected;
   }
-  return {prepare,roundArea,opening,choose,exitYaw,seedFor};
+  return {prepare,roundArea,opening,choose,exitYaw,seedFor,exposed,shoulder};
 })();
 if(typeof module!=='undefined')module.exports=ArenaSpawns;

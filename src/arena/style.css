@@ -63,7 +63,12 @@ main { position:relative; display:grid; align-items:center; padding:3svh 0; isol
   background:repeating-linear-gradient(30deg,#5fada540 0 1px,transparent 1px 30px),
     repeating-linear-gradient(-30deg,#5fada540 0 1px,transparent 1px 30px);
   mask-image:radial-gradient(ellipse,black 25%,transparent 72%) }
-.model { width:100%; height:auto; aspect-ratio:1600/971; filter:drop-shadow(0 25px 18px #0008) }
+.model { width:100%; height:auto; aspect-ratio:1600/971; filter:var(--light-preview,brightness(1)) drop-shadow(0 25px 18px #0008) }
+@media (prefers-reduced-motion:no-preference) { .model { transition:filter .38s ease } }
+body[data-daylight=morning] { --light-preview:sepia(.24) brightness(1.06) saturate(.91); --sun:#ffe5ad }
+body[data-daylight=overcast] { --light-preview:saturate(.58) brightness(.93) contrast(.93); --sun:#c7d9df }
+body[data-daylight=golden] { --light-preview:sepia(.57) saturate(1.65) hue-rotate(-16deg) brightness(.98); --sun:#ffb459 }
+body[data-daylight=night] { --light-preview:grayscale(.55) sepia(.6) hue-rotate(170deg) saturate(1.65) brightness(.63); --sun:#b6d8ff }
 .location { display:flex; align-items:center; gap:14px; margin:0 0 clamp(14px,2.7svh,25px); color:var(--muted) }
 .location::before { content:""; width:30px; height:3px; background:var(--lime) }
 .location span { color:#67918d }
@@ -99,12 +104,41 @@ h2 { text-transform:uppercase; font:italic 900 clamp(36px,4.2vw,66px)/1 Arial,sa
 @media (prefers-reduced-motion:reduce) { #roam[aria-busy=true] svg { animation:none } }
 body:not(.roaming) .roamHelp,body.roaming .matchHelp { display:none }
 footer { height:clamp(64px,10vh,96px); gap:clamp(22px,3.6vw,64px); border-top:1px solid var(--line); color:var(--muted); font-size:15px }
-footer .graphics { margin-left:auto; font-size:14px }
+footer .graphics { font-size:14px; white-space:nowrap }
+.dayPicker { margin-left:auto; display:flex; align-items:center; font-size:14px; color:var(--sun,#ffe18e) }
+.dayPicker .moon,.dayPicker .cloud,[data-daylight=overcast] .dayPicker .sun,[data-daylight=night] .dayPicker .sun { display:none }
+[data-daylight=night] .dayPicker .moon,[data-daylight=overcast] .dayPicker .cloud { display:block }
+footer select,#matchTimeOfDay { border:1px solid var(--line); padding-inline:8px }
+footer select:hover,#matchTimeOfDay:hover { border-color:var(--lime) }
+@media (max-width:990px) {
+  footer { gap:16px }
+  footer a span { display:none }
+}
+@media (max-width:800px) {
+  footer .graphics { font-size:0 }
+  footer .graphics select { font-size:14px; margin:0 }
+}
+@media (max-width:660px) {
+  footer { gap:8px }
+  .dayPicker svg { display:none }
+}
+@media (max-width:470px) and (orientation:portrait) {
+  body footer { height:auto; padding:6px 0 10px; display:grid; grid-template-columns:repeat(6,1fr); gap:4px }
+  footer > * { grid-column:span 2; text-align:center }
+  footer .graphics,footer .dayPicker { grid-column:span 3; width:100%; margin:0 }
+  footer .dayPicker svg { display:block; margin-right:6px }
+  footer select { width:100%; min-width:0 }
+}
 #help { font-weight:400 }
 #help b { color:var(--lime); font:700 20px var(--mono) }
 #guide { width:min(560px,93vw); max-height:88svh; background:#0b2226; color:white; border:1px solid var(--line); padding:clamp(16px,3vw,28px) }
 #guide::backdrop { background:#000a }
 .guideHead { display:flex; justify-content:space-between; align-items:center }
+@media (pointer:coarse) {
+  dialog .guideHead { position:sticky; top:0; z-index:1; background:inherit; box-shadow:0 -28px 0 #0b2226 }
+  #arsenal .guideHead { box-shadow:0 -28px 0 #0a1d20 }
+  #game .panel :is(#sensitivity,#loudness) { height:44px; margin-block:0 }
+}
 .guideHead h2 { margin:0; font-size:32px }
 #guide p { color:var(--muted); font-size:15px; line-height:1.5 }
 .touchHelp { display:none }
@@ -174,7 +208,6 @@ kbd { padding:6px; background:#173a3c; border:1px solid var(--line); font:bold 1
   .guideHead h2 { font-size:25px }
   #guide .touchHelp { display:grid; grid-template-columns:1fr 1fr; gap:0 18px }
   #guide .touchHelp p { margin:2px 0 4px }
-  #guide .touchHelp p:last-child { grid-column:1/-1 }
   #guide p { font-size:13px; margin:7px 0 }
 }
 @media (max-width:460px) {

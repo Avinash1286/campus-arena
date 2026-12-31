@@ -1,9 +1,10 @@
-// Serve just the three builds. Usage: HOST=127.0.0.1 node tools/serve-arena.js [port]
+// Serve the three builds, or only /ws and /healthz behind a proxy with GAME_ONLY=1.
 'use strict';
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
 const {pipeline} = require('node:stream/promises');
+const {monitorEventLoopDelay, performance} = require('node:perf_hooks');
 
 const types = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript',
@@ -20,7 +21,25 @@ function listenOptions(args, env) {
   return {port: Number(value), host: env.HOST?.trim() || '127.0.0.1'};
 }
 
-function createServer(project = path.resolve(__dirname, '..')) {
+function gameOptions({GAME_ONLY = '0', MAX_ROOMS = '128', PUBLIC_ORIGIN = ''}) {
+  if (!['0', '1'].includes(GAME_ONLY)) throw Error('GAME_ONLY must be 0 or 1.');
+  const gameOnly = GAME_ONLY === '1';
+  const maxRooms = Number(MAX_ROOMS);
+  if (!/^[1-9]\d*$/.test(MAX_ROOMS) || !Number.isSafeInteger(maxRooms)) {
+    throw Error('MAX_ROOMS must be a positive integer.');
+  }
+  if (gameOnly) {
+    const url = URL.parse(PUBLIC_ORIGIN);
+    if (!url || url.protocol !== 'https:' || url.hostname.includes('*') ||
+        !/^https:\/\/[^\s\\/?#@]+\/?$/i.test(PUBLIC_ORIGIN)) {
+      throw Error('GAME_ONLY=1 requires PUBLIC_ORIGIN to be one HTTPS origin without a path.');
+    }
+    PUBLIC_ORIGIN = url.origin;
+  }
+  return {gameOnly, maxRooms, origin: PUBLIC_ORIGIN};
+}
+
+function createServer(project = path.resolve(__dirname, '..'), {gameOnly = false} = {}) {
   const arena = path.resolve(project, 'dist/arena');
   const passport = path.resolve(project, 'dist/campus-passport');
   const walk = path.resolve(project, 'build/walk');
@@ -29,6 +48,10 @@ function createServer(project = path.resolve(__dirname, '..')) {
       return res.writeHead(405, {Allow: 'GET, HEAD'}).end();
     }
     const raw = req.url.split('?', 1)[0];
+    if (gameOnly) {
+      if (raw !== '/healthz') return res.writeHead(404).end();
+      return res.writeHead(200, {'Content-Type': 'text/plain', 'Cache-Control': 'no-store'}).end('ok\n');
+    }
     let url;
     try { url = decodeURIComponent(raw); }
     catch { return res.writeHead(400).end(); }
@@ -65,19 +88,51 @@ function createServer(project = path.resolve(__dirname, '..')) {
   });
 }
 
-function start(options, {origin = process.env.PUBLIC_ORIGIN || ''} = {}) {
+function monitor(server, sockets) {
+  const resolution = 10;
+  const delay = monitorEventLoopDelay({resolution});
+  delay.enable();
+  let last = performance.now(), cpu = process.cpuUsage();
+  function report() {
+    const now = performance.now(), next = process.cpuUsage();
+    const used = next.user + next.system - cpu.user - cpu.system;
+    console.log(JSON.stringify({
+      event: 'arena', ...sockets.gameStats(), ...sockets.takeTickStats(),
+      cpuPercentOfCore: Math.round(used / ((now - last) * 10)),
+      eventLoopLagP95Ms: Math.max(0, Math.round(delay.percentile(95) / 1e6 - resolution))
+    }));
+    last = now;
+    cpu = next;
+    delay.reset();
+  }
+  const timer = setInterval(report, 30_000);
+  timer.unref();
+  // During maintenance old rooms can finish and reconnect. Stop the service
+  // when the journal reports zero rooms, including reserved reconnect seats.
+  const drain = () => { sockets.drainRooms(); report(); };
+  process.on('SIGUSR2', drain);
+  server.once('close', () => {
+    process.off('SIGUSR2', drain);
+    clearInterval(timer);
+    delay.disable();
+  });
+}
+
+function start(options, {env = process.env, origin = env.PUBLIC_ORIGIN} = {}) {
+  const game = gameOptions({GAME_ONLY: env.GAME_ONLY, MAX_ROOMS: env.MAX_ROOMS, PUBLIC_ORIGIN: origin});
   const {attachMultiplayer, lanHosts} = require('../server/multiplayer');
   const base = path.resolve(__dirname, '..', 'dist/arena');
   if (!fs.existsSync(path.join(base, 'world.json'))) {
     throw Error('Missing multiplayer build. Run npm run build before starting the server.');
   }
   const world = JSON.parse(fs.readFileSync(path.join(base, 'world.json'), 'utf8'));
-  const server = createServer();
+  const server = createServer(undefined, game);
   const lan = options.host === '0.0.0.0';
-  attachMultiplayer(server, world, {origin, lan});
+  const sockets = attachMultiplayer(server, world, {...game, lan});
+  if (game.gameOnly) monitor(server, sockets);
   server.listen(options, () => {
     console.log('Campus Arena listening on ' + options.host + ' port ' + options.port);
-    if (origin) console.log('Invite origin ' + new URL(origin).origin);
+    if (game.origin) console.log('Invite origin ' + new URL(game.origin).origin);
     else if (lan) for (const host of lanHosts()) console.log('LAN http://' + host + ':' + options.port + '/');
     else console.log('Local play only. Run npm run lan for invites on your local network.');
   });
@@ -91,4 +146,4 @@ if (require.main === module) {
   if (lan) options.host = '0.0.0.0';
   start(options);
 }
-module.exports = {createServer, listenOptions, start};
+module.exports = {createServer, listenOptions, gameOptions, start};

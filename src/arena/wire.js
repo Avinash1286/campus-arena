@@ -54,7 +54,8 @@ const ArenaWire=(()=>{
     while (n && events[n-1][0]>cursor) n--;
     return {...packet,match:{...packet.match,events:events.slice(n)}};
   }
-  // Entry version 3 requires support for the per-round campus area.
-  return {VERSION:3,pack,expand,since};
+  // Clients must agree on baked start areas, objective placements and
+  // the movement model used by prediction and replay.
+  return {VERSION:4,pack,expand,since};
 })();
 if(typeof module!=='undefined') module.exports=ArenaWire;

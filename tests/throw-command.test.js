@@ -8,6 +8,7 @@ const path=require('node:path');
 const {Room,VERSION,wire}=require('../server/rooms');
 const {layout,WEAPONS}=require('../server/duel');
 const world=require('../dist/arena/world.json');
+const {approach}=require('./approach');
 
 const loaded={type:'loaded'},ready={type:'ready',value:true};
 const toss=(extra={})=>({type:'throw',round:1,life:0,yaw:1,pitch:.35,third:true,...extra});
@@ -103,6 +104,7 @@ async function hosted(t) {
 test('Worker rejects stale throws across death, a checkpoint, a pause and a rotated token',async t=>{
   let now=1_750_000_000_000;
   t.mock.method(Date,'now',()=>now);
+  t.mock.method(crypto,'getRandomValues',bytes=>bytes.fill(7));
   const {enter,send}=await hosted(t);
   const [a]=await enter({create:true,capacity:2});
   const [b]=await enter({code:a.code,compact:true});
@@ -113,11 +115,12 @@ test('Worker rejects stale throws across death, a checkpoint, a pause and a rota
   assert.deepEqual(start.match.players.map(p=>p.grenades),[1,1]);
   for (const bad of invalid) assert.equal((await send(b,toss(bad))).type,'error');
 
-  // Tag the second player on the opening lane. The next life number
+  // Find a clear path to tag the second player. The next life number
   // becomes visible when tagged, before the new body can act.
+  const lane=await approach(start,a,b,send,ms=>now+=ms);
   let state;
-  for (let seq=1;seq<=12;seq++) {
-    await send(a,{type:'input',seq,round:1,yaw:start.match.players[0].yaw,pitch:0,right:0,forward:0,aim:true,fire:true});
+  for (let seq=lane.seq;seq<lane.seq+12;seq++) {
+    await send(a,{...lane.shot,seq});
     now+=75;
     state=await send(b);
     if (state.match.players[1].respawn) break;

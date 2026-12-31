@@ -24,7 +24,7 @@ def main():
             shutil.copyfile(path, OUT / path.name)
     shutil.copyfile(ROOT / 'src/walk/core.js', OUT / 'core.js')
     shutil.copyfile(ROOT / 'server/duel.js', OUT / 'simulation.js')
-    for name in ('soundbank.mp3', 'cues.json', 'players.webp', 'roam.webp', 'gear.webp', 'loadout.webp'):
+    for name in ('soundbank.mp3', 'cues.json', 'players.webp', 'roam.webp', 'gear.webp', 'loadout.webp', 'battle.webp'):
         shutil.copyfile(ROOT / 'assets' / 'arena' / name, OUT / name)
     (OUT / 'materials').mkdir(exist_ok=True)
     for name in ('brick', 'concrete', 'plaster', 'grass', 'stone', 'slate', 'tarmac'):
