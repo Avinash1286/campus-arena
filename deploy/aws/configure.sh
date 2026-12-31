@@ -10,13 +10,18 @@ if [[ ${1:-} = voice ]]; then
   [[ $# = 2 || ( $# = 3 && $3 = --viewer-address ) ]] || exit 2
   [[ "$2" =~ ^https://[a-z0-9-]+\.vercel\.app$ ]] || exit 2
   grep -Fxq "PUBLIC_ORIGIN=$2" "$dir/game.env"
-  # Provision the key out of band. Never source, print or rewrite this file.
-  keyfile="$dir/cerebras.env"
-  if [[ ! -f "$keyfile" || -L "$keyfile" || $(stat -c '%u:%g:%a:%h' -- "$keyfile") != 0:0:600:1 ]] ||
-     ! LC_ALL=C awk 'NR != 1 || !/^CEREBRAS_API_KEY=[A-Za-z0-9_.+\/=-]+$/ {bad=1} END {exit (bad || NR != 1)}' "$keyfile"; then
-    echo 'Voice requires a root:root mode 0600 cerebras.env containing only CEREBRAS_API_KEY.' >&2
-    exit 1
-  fi
+  # Validate provisioned keys without printing them. A host with no Sarvam
+  # file can still run on Polly using its existing instance role.
+  for provider in cerebras sarvam; do
+    keyfile="$dir/$provider.env"
+    if [[ $provider = sarvam && ! -e "$keyfile" && ! -L "$keyfile" ]]; then continue; fi
+    variable="${provider^^}_API_KEY"
+    if [[ ! -f "$keyfile" || -L "$keyfile" || $(stat -c '%u:%g:%a:%h' -- "$keyfile") != 0:0:600:1 ]] ||
+       ! LC_ALL=C awk -v name="$variable" 'NR != 1 || $0 !~ ("^" name "=[A-Za-z0-9_.+/=-]+$") {bad=1} END {exit (bad || NR != 1)}' "$keyfile"; then
+      echo "Voice requires a root:root mode 0600 $provider.env containing only $variable." >&2
+      exit 1
+    fi
+  done
   cd "$(dirname "${BASH_SOURCE[0]}")/../.."
   unit=arena-voice
   app=/opt/arena-voice

@@ -7,6 +7,8 @@ const {WebSocket, WebSocketServer} = require('ws');
 
 const PROTOCOL = 'arena-roam-v1';
 const NPCS = new Set(['krishna', 'rohan', 'maya', 'nisha', 'bikash', 'tara', 'gopal']);
+const DAYS = new Set(['morning', 'midday', 'overcast', 'golden', 'night']);
+const APPROACHES = new Set(['walking', 'running', 'crouching', 'jumping', 'standing']);
 
 const MINUTE = 60_000, DAY = 24 * 60 * MINUTE;
 
@@ -78,10 +80,15 @@ function parse(bytes, binary) {
   let msg;
   try { msg = JSON.parse(bytes); } catch { return; }
   if (msg?.type === 'cancel' && Object.keys(msg).length === 1) return msg;
-  if (msg?.type !== 'ask' || Object.keys(msg).length !== 4 || !NPCS.has(msg.npc) ||
-      typeof msg.audio !== 'boolean' || typeof msg.text !== 'string' ||
+  if (!NPCS.has(msg?.npc) || typeof msg.audio !== 'boolean') return;
+  if (msg.type === 'greet') {
+    const {day, approach} = msg;
+    if (Object.keys(msg).length !== 5 || !DAYS.has(day) || !APPROACHES.has(approach)) return;
+    return {npc: msg.npc, audio: msg.audio, text: null, greeting: {day, approach}};
+  }
+  if (msg.type !== 'ask' || Object.keys(msg).length !== 4 || typeof msg.text !== 'string' ||
       !msg.text.trim() || !msg.text.isWellFormed() || [...msg.text].length > 240) return;
-  return {...msg, text: msg.text.trim()};
+  return {npc: msg.npc, audio: msg.audio, text: msg.text.trim()};
 }
 
 function refuse(socket) {
@@ -102,7 +109,7 @@ function attachVoice(server, {
   }
   const budget = turnBudget(stateDir, limit);
   const sockets = new WebSocketServer({noServer: true, maxPayload: 2048, perMessageDeflate: false, closeTimeout: 2000});
-  let active = 0;
+  let active = 0, greetings = 0;
   server.on('upgrade', (req, socket, head) => {
     if (req.headers['sec-websocket-protocol'] !== PROTOCOL) return;
     if (req.url !== '/ws' || !allowed(req, origin) || sockets.clients.size >= 16) return refuse(socket);
@@ -134,8 +141,13 @@ function attachVoice(server, {
         current?.abort();
         return ws.close(1000, 'Cancelled');
       }
+      const {npc, text, audio, greeting} = msg;
+      if (greeting && history.has(npc)) return error('Conversation already started.');
+      // Keep one slot available for a player-initiated question.
+      if (current || active >= 3 || (greeting && greetings >= 2)) {
+        return error('Voice is busy. Try again in a moment.');
+      }
       const now = performance.now();
-      if (current || active >= 3) return error('Voice is busy. Try again in a moment.');
       while (starts.length && starts[0] <= now - MINUTE) starts.shift();
       if (starts.length >= 6) return error('Please wait a minute.');
       try {
@@ -146,6 +158,10 @@ function attachVoice(server, {
       }
       starts.push(now);
       active++;
+      if (greeting) greetings++;
+      // A failed first turn still rules out further automatic greetings.
+      if (!history.has(npc)) history.set(npc, []);
+      const prior = history.get(npc);
       idle.refresh();
       current = new AbortController();
       const {signal} = current;
@@ -154,11 +170,9 @@ function attachVoice(server, {
         current.abort();
         error('Voice timed out. Try again.');
       }, timeoutMs);
-      const {npc, text, audio} = msg;
-      const prior = history.get(npc) || [];
       try {
         const reply = await respond({
-          npc, text, audio, history: prior, signal,
+          npc, text, audio, greeting, history: prior, signal,
           caption: text => { if (current?.signal === signal && !signal.aborted) send({type: 'caption', text}); },
           voice: bytes => { if (audio && current?.signal === signal && !signal.aborted) send(bytes); }
         });
@@ -170,6 +184,7 @@ function attachVoice(server, {
       } finally {
         clearTimeout(timer);
         active--;
+        if (greeting) greetings--;
         current = null;
       }
     });

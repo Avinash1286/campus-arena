@@ -1251,7 +1251,11 @@ function buildArenaMeshes(roam=false,visitors=false) {
   return meshes;
 }
 if(typeof WorkerGlobalScope!=='undefined' && self instanceof WorkerGlobalScope) {
-  const buffers=buildArenaMeshes(self.name==='explorer',true);
+  // An open pre-NPC tab can still request models.js?v=2 after a release.
+  // Its explorer renderer recognizes exactly three meshes. Sending the two
+  // visitor meshes makes it treat that array as an armed player instead.
+  const version=new URL(self.location.href).searchParams.get('v');
+  const buffers=buildArenaMeshes(self.name==='explorer',version==='3');
   self.postMessage(buffers,buffers.flatMap(m=>[m.vertices.buffer,m.indices.buffer]));
 }
 
@@ -1260,7 +1264,13 @@ async function prepareArenaMeshes(roam=false) {
   try {
     task=new Worker('models.js?v=3',{name:roam?'explorer':'arena'});
     return await new Promise((resolve,reject)=>{
-      task.onmessage=e=>resolve(e.data);
+      task.onmessage=({data})=>{
+        // A stale worker must never hand the renderer a different rig layout.
+        // Let the bundled builder below supply the matching meshes instead.
+        const expected=roam?5:2+2*(2+ArenaGear.designs.length);
+        if(Array.isArray(data) && data.length===expected)resolve(data);
+        else reject(Error('Incompatible character models'));
+      };
       task.onerror=reject;
       timer=setTimeout(reject,18000);
     });

@@ -181,7 +181,7 @@ function createPlay(send,leave,sound,stats) {
     } else if (active) {
       game.focus({preventScroll:true});
       // Tab or Enter may arrive before the first frame after resuming.
-      if (chat && !game.inert && !document.hidden) chat.update(residents.nearest(model.mine));
+      if (chat && !game.inert && !document.hidden) chat.update(residents.nearest(model.mine),model.mine);
     }
   }
   function toggleMenu(value) {
@@ -1005,7 +1005,7 @@ function createPlay(send,leave,sound,stats) {
     const {me,players}=model.sample(now,dt,alpha,yaw,clamp(pitch+lookKick*recovery**alpha,-1.31,1.31));
     if (roaming) {
       const near=residents.update(me,dt,chat.speaker);
-      chat.update(menu || game.inert || document.hidden ? null : near,now);
+      chat.update(menu || game.inert || document.hidden ? null : near,me);
       players.push(...residents.actors);
     }
     sound.listen(me);

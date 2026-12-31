@@ -17,6 +17,7 @@ Environment=AWS_REGION=ap-south-1 AWS_MAX_ATTEMPTS=1 AWS_EC2_METADATA_V1_DISABLE
 Environment=VOICE_DAILY_LIMIT=300 VOICE_STATE_DIR=/var/lib/arena-voice
 EnvironmentFile=/etc/campus-arena/voice.env
 EnvironmentFile=/etc/campus-arena/cerebras.env
+EnvironmentFile=-/etc/campus-arena/sarvam.env
 LimitCORE=0
 ExecStart=/opt/node/bin/node /opt/arena-voice/roam.cjs
 Restart=on-failure

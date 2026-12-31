@@ -74,7 +74,7 @@ function packageFiles(endpoint, project = root) {
   files.set('index.html', html.replace(/^[ \t]+\n/gm, ''));
   for (const name of [
     'arena.webmanifest', 'favicon.svg', 'THIRD_PARTY_NOTICES.txt', 'models.js', 'world.json',
-    'campus.bin', 'canopy.bin', 'daylight.bin', 'lite.bin', 'raster.wasm', 'cues.json', 'soundbank.mp3', 'greetings.json',
+    'campus.bin', 'canopy.bin', 'daylight.bin', 'lite.bin', 'raster.wasm', 'cues.json', 'soundbank.mp3',
     'overview.webp', 'ground.webp', 'ridge.webp', 'roam.webp', 'locals.webp', 'players.webp', 'gear.webp', 'loadout.webp', 'battle.webp',
     ...['plaster','concrete','brick','tarmac','grass','slate','stone'].map(k => 'materials/' + k + '.jpg')
   ]) files.set(name, arena(name));
@@ -110,7 +110,7 @@ function writeFiles(files, out) {
     const name = rel.split(path.sep).join('/');
     const stat = fs.lstatSync(file);
     if (stat.isDirectory() || (stat.isFile() && files.has(name))) continue;
-    if (stat.isFile() && /^(?:play-[a-f0-9]{12}\.(?:js|css)|passport\/data\/[\w-]+\.[a-f0-9]{10}\.(?:js|css|gz|jpg))$/.test(name)) {
+    if (stat.isFile() && (name==='greetings.json' || /^(?:play-[a-f0-9]{12}\.(?:js|css)|passport\/data\/[\w-]+\.[a-f0-9]{10}\.(?:js|css|gz|jpg))$/.test(name))) {
       fs.unlinkSync(file);
     } else throw Error('Unexpected deployment file: ' + name + '. Use a clean dist/vercel directory.');
   }

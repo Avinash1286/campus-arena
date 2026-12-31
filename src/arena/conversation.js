@@ -1,15 +1,15 @@
 'use strict';
 
-// A conversation belongs to one visit to Free roam. Recognition is opt-in for
-// each turn. Only the final transcript is sent to the voice gateway.
+// A greeting uses only game state. Speech recognition starts only on Tab or
+// Talk. Only final transcripts and typed messages are sent as player speech.
 function createConversation(sound,stopMoving) {
   const $=id=>document.getElementById(id);
   const panel=$('localChat'),line=$('localLine'),status=$('localStatus'),talk=$('localTalk');
   const entry=$('localEntry'),input=$('localText'),buttons=$('localActions');
   const Recognition=window.SpeechRecognition||window.webkitSpeechRecognition;
-  const hello=fetch('greetings.json').then(r=>r.ok?r.json():{}).catch(()=>({}));
+  const live=document.documentElement.dataset.socket || document.documentElement.dataset.voice==='live';
   const greeted=new Set();
-  let person,recognition,socket,waiting,timeout,welcome,playback,queue,spoken=false,caption='';
+  let person,recognition,socket,waiting,timeout,welcome,playback,enqueue,pending=0,caption='';
   function state(label,body='') {
     status.textContent=label;
     line.textContent=body;
@@ -21,11 +21,9 @@ function createConversation(sound,stopMoving) {
   function say(bytes) {
     const {signal}=playback;
     if(sound.muted || signal.aborted)return;
-    spoken=true;
-    queue=queue.then(()=>sound.speak(bytes,signal)).catch(()=>{}).then(()=>{
-      if(!signal.aborted && queue===current)spoken=false;
-    });
-    const current=queue;
+    enqueue??=sound.createSpeechStream(signal);
+    pending++;
+    enqueue(bytes).finally(()=>{if(!signal.aborted)pending--;});
   }
   function closeSocket() {
     const ws=socket;
@@ -45,8 +43,8 @@ function createConversation(sound,stopMoving) {
     waiting=null;
     playback?.abort();
     playback=new AbortController();
-    queue=Promise.resolve();
-    spoken=false;
+    enqueue=null;
+    pending=0;
     caption='';
     if(document.activeElement===input)input.blur();
     input.value='';
@@ -63,8 +61,8 @@ function createConversation(sound,stopMoving) {
     interrupt();
     if(person)state(person.place);
   }
-  function update(next) {
-    if(sound.muted && spoken){playback.abort();spoken=false;}
+  function update(next,player) {
+    if(sound.muted && pending){playback.abort();pending=0;}
     if(next===person)return;
     reset();
     if(!next)return;
@@ -73,21 +71,23 @@ function createConversation(sound,stopMoving) {
     panel.style.setProperty('--person',person.color);
     $('localName').textContent=person.name;
     state(person.place);
-    if(greeted.has(next.id))return;
+    if(!live || greeted.has(next.id))return;
     const signal=playback.signal;
-    // Passing the edge of the interaction radius shouldn't trigger a greeting.
-    // These clips are made once, with the same Polly voices as live replies.
-    welcome=setTimeout(async()=>{
-      const clip=(await hello)[next.id];
-      if(!clip || signal.aborted || person!==next)return;
+    const approach=player?.grounded===false?'jumping':player?.crouch>.45?'crouching':
+      player?.sprint?'running':player && Math.hypot(player.vx,player.vz)>1?'walking':'standing';
+    // Give players a chance to pass by or speak first without spending a turn.
+    welcome=setTimeout(()=>{
+      if(signal.aborted || person!==next || document.hidden)return;
       greeted.add(next.id);
-      state(next.place,clip.text);
-      if(!sound.muted)say(Uint8Array.from(atob(clip.speech),c=>c.charCodeAt(0)).buffer);
-    },650);
+      begin({type:'greet',npc:next.id,audio:!sound.muted,
+        day:globalThis.ArenaDaylight?.current || 'midday',approach});
+    },1200);
   }
   function fail(message) {
+    const auto=waiting?.type==='greet';
     interrupt();
-    state('Conversation paused',message);
+    if(auto)state(person.place);
+    else state('Conversation paused',message);
   }
   function send() {
     if(waiting && socket?.readyState===WebSocket.OPEN) {
@@ -109,7 +109,7 @@ function createConversation(sound,stopMoving) {
       try {msg=JSON.parse(e.data);} catch {return fail('I missed that. Try again.');}
       if(msg.type==='caption') {
         caption+=(caption?' ':'')+msg.text;
-        state('Reply',caption);
+        state(waiting.type==='greet'?person.place:'Reply',caption);
       } else if(msg.type==='done') {
         waiting=null;
         clearTimeout(timeout);
@@ -122,15 +122,19 @@ function createConversation(sound,stopMoving) {
       if(waiting)fail('Couldn’t reach the voice service. Please try again.');
     };
   }
+  function begin(message) {
+    waiting=message;
+    timeout=setTimeout(()=>fail('No reply yet. Please try again.'),22000);
+    try {connect();send();} catch {fail('Voice service unavailable.');}
+  }
   function ask(text) {
     if(!person)return;
     interrupt();
     text=[...text.trim()].slice(0,240).join('');
     if(!text)return ready();
-    waiting={type:'ask',npc:person.id,text,audio:!sound.muted};
+    greeted.add(person.id);
     state('Thinking…',text);
-    timeout=setTimeout(()=>fail('No reply yet. Please try again.'),22000);
-    try {connect();send();} catch {fail('Voice service unavailable.');}
+    begin({type:'ask',npc:person.id,text,audio:!sound.muted});
   }
   function type(label='Type a message') {
     if(!person)return;
@@ -194,5 +198,5 @@ function createConversation(sound,stopMoving) {
     reset();closeSocket();
     talk.onclick=$('localType').onclick=$('localSend').onclick=$('localCancel').onclick=null;
   }
-  return {update,key,reset,dispose,get speaker(){return spoken?person?.id:null;}};
+  return {update,key,reset,dispose,get speaker(){return pending?person?.id:null;}};
 }

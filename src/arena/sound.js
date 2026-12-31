@@ -4,7 +4,7 @@
 // across matches, while the ambience, reflections and voices belong to a map.
 function createArenaSound() {
   let context,master,bank,cues,promise,ambience,listener,world,walker,muted=false;
-  let echo,nextProbe=0,magazine=[],lastDraw,latch;
+  let echo,nextProbe=0,magazine=[],lastDraw,latch,stopSpeech;
   const reflections=[],voices=new Set();
   const nextReport=new Float64Array(9);
   const SPEED_OF_SOUND=343/ArenaMotion.METERS_PER_UNIT;
@@ -121,6 +121,7 @@ function createArenaSound() {
     nextProbe=0;
   }
   function clear(keepResult=false) {
+    stopSpeech?.();
     nextReport.fill(0);
     magazine=[];lastDraw=null;
     for (const v of voices) {
@@ -317,26 +318,56 @@ function createArenaSound() {
     sync();
     if (!muted) play('click',.25);
   }
-  document.addEventListener('visibilitychange',()=>{if (context) sync();});
-  async function speak(bytes,signal) {
-    if (!context || muted || paused() || document.hidden || signal.aborted) return;
-    const clip=await context.decodeAudioData(bytes);
-    if (signal.aborted || muted || paused() || document.hidden) return;
-    const source=context.createBufferSource();
-    source.buffer=clip;
-    source.connect(master);
-    await new Promise(resolve=>{
-      const stop=()=>source.stop();
-      signal.addEventListener('abort',stop,{once:true});
-      source.onended=()=>{
-        signal.removeEventListener('abort',stop);
-        source.disconnect();
-        resolve();
-      };
-      source.start();
-    });
+  document.addEventListener('visibilitychange',()=>{if (context || document.hidden) sync();});
+  window.addEventListener?.('pagehide',()=>stopSpeech?.());
+
+  function createSpeechStream(signal) {
+    stopSpeech?.();
+    const pending=new Set();
+    let queue=Promise.resolve(),until=0;
+    function cancel() {
+      signal.removeEventListener('abort',cancel);
+      stopSpeech=null;
+      for (const stop of pending) stop();
+    }
+    stopSpeech=cancel;
+    if (signal.aborted) cancel();
+    else signal.addEventListener('abort',cancel,{once:true});
+    const active=()=>stopSpeech===cancel && !muted && !document.hidden && !paused();
+
+    // Serialize decoding and scheduling, never playback. Each message is a
+    // complete WAV (or legacy MP3), so the browser can resample to our mixer.
+    return function enqueue(bytes) {
+      if (!active()) return Promise.resolve();
+      return new Promise(resolve=>{
+        let source;
+        function finish() {
+          if (!pending.delete(stop)) return;
+          if (source) {source.onended=null;source.disconnect();}
+          resolve();
+        }
+        function stop() {
+          if (source) source.stop();
+          finish();
+        }
+        pending.add(stop);
+        queue=queue.then(async()=>{
+          if (!active()) return finish();
+          const clip=await context.decodeAudioData(bytes);
+          if (!active()) return finish();
+          source=context.createBufferSource();
+          source.buffer=clip;
+          source.connect(master);
+          source.onended=finish;
+          // Buffer briefly on startup or underrun, then join sample to sample.
+          const now=context.currentTime,start=until>now?until:now+.035;
+          source.start(start);
+          until=start+clip.duration;
+        }).catch(finish);
+      });
+    };
   }
-  return {unlock,speak,play,drawWeapon,toggle,setVolume,get volume(){return volume;},magazineChange,cancelMagazine,get muted(){return muted;},
+  return {unlock,createSpeechStream,play,drawWeapon,toggle,setVolume,get volume(){return volume;},magazineChange,cancelMagazine,get muted(){return muted;},
     setWorld(map,w){clear(!map);world=map;walker=w;listener=null;startAir();},
     listen,
     shot(slot,pos,source=pos ? -1 : 8) {

@@ -43,7 +43,7 @@ function createServer(project = path.resolve(__dirname, '..'), {gameOnly = false
   const arena = path.resolve(project, 'dist/arena');
   const passport = path.resolve(project, 'dist/campus-passport');
   const walk = path.resolve(project, 'build/walk');
-  return http.createServer(async (req, res) => {
+  const server = http.createServer(async (req, res) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       return res.writeHead(405, {Allow: 'GET, HEAD'}).end();
     }
@@ -73,19 +73,26 @@ function createServer(project = path.resolve(__dirname, '..'), {gameOnly = false
       if (!file.startsWith(root + path.sep)) return res.writeHead(404).end();
       const info = await fs.promises.stat(file);
       if (!info.isFile()) return res.writeHead(404).end();
+      let page;
+      if (server.voiceEnabled && file === path.join(arena, 'index.html')) {
+        const html = await fs.promises.readFile(file, 'utf8');
+        page = Buffer.from(html.replace('<html lang="en">','<html lang="en" data-voice="live">'));
+      }
       // The game decompresses its own .gz assets, so never set Content-Encoding.
       res.writeHead(200, {
         'Content-Type': types[path.extname(file)] || 'application/octet-stream',
-        'Content-Length': info.size,
+        'Content-Length': page?.length ?? info.size,
         'X-Content-Type-Options': 'nosniff'
       });
       if (req.method === 'HEAD') return res.end();
+      if (page) return res.end(page);
       await pipeline(fs.createReadStream(file), res);
     } catch (error) {
       if (res.headersSent) return res.destroy();
       res.writeHead(['ENOENT', 'EISDIR', 'ENOTDIR', 'EACCES', 'ELOOP'].includes(error.code) ? 404 : 500).end();
     }
   });
+  return server;
 }
 
 function monitor(server, sockets) {
@@ -150,6 +157,7 @@ if (require.main === module) {
   if (args[0] === '--voice') {
     args.shift();
     if (!process.env.CEREBRAS_API_KEY?.trim()) throw Error('Set CEREBRAS_API_KEY in .env for Free roam dialogue.');
+    if (!process.env.SARVAM_API_KEY?.trim()) console.warn('Free roam will use Amazon Polly. Set SARVAM_API_KEY in .env for streaming speech.');
     process.env.ARENA_VOICE='1';
   }
   const lan = args[0] === '--lan';

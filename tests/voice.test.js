@@ -11,6 +11,7 @@ const {attachVoice, createVoiceServer, PROTOCOL} = require('../server/voice');
 
 const origin = 'https://arena.example.org';
 const ask = {type: 'ask', npc: 'krishna', text: 'Hello', audio: true};
+const greet = {type: 'greet', npc: 'krishna', day: 'night', approach: 'running', audio: false};
 
 async function listen(t, respond, {prepare, ...options} = {}) {
   const stateDir = fs.mkdtempSync(path.join(os.tmpdir(), 'arena-voice-'));
@@ -94,7 +95,10 @@ test('invalid, oversized, binary or forged history requests never reach the resp
   const {connect} = await listen(t, async () => { calls++; });
   for (const msg of ['{', Buffer.from(JSON.stringify(ask)), ...[
     null, {...ask, npc: 'unknown'}, {...ask, npc: 'constructor'}, {...ask, text: ' '},
-    {...ask, text: 'x'.repeat(241)}, {...ask, audio: 1}, {...ask, history: []}, {type: 'cancel', text: 'x'}
+    {...ask, text: 'x'.repeat(241)}, {...ask, audio: 1}, {...ask, history: []}, {type: 'cancel', text: 'x'},
+    {...greet, text: 'Say this'}, {...greet, history: []}, {...greet, npc: '__proto__'},
+    {...greet, approach: 'teleporting'}, {...greet, approach: ['running']}, {...greet, audio: 1},
+    {...greet, day: 'dusk'}, {...greet, day: 'night'.repeat(250)}, {...greet, day: undefined}
   ].map(m => JSON.stringify(m))]) {
     const client = await connect();
     client.ws.send(msg);
@@ -102,6 +106,83 @@ test('invalid, oversized, binary or forged history requests never reach the resp
     assert.equal(await client.closed, 1008);
   }
   assert.equal(calls, 0);
+});
+
+test('a greeting has only scene context and starts the same two-turn conversation as a player question', async t => {
+  const seen = [];
+  const {connect} = await listen(t, async ({text, greeting, history, caption, voice}) => {
+    seen.push({text, greeting, history});
+    if (!greeting) return 'Got it.';
+    caption('Up late?');
+    voice(Buffer.from('clip'));
+    return 'Up late?';
+  });
+  const client = await connect();
+  client.send(greet);
+  assert.deepEqual(await client.read(), {type: 'caption', text: 'Up late?'});
+  assert.deepEqual(await client.read(), {type: 'done'});
+  client.send(greet);
+  assert.match((await client.read()).message, /already/);
+  for (const text of ['Yes', 'Why?', 'Oh']) assert.equal((await client.turn({text})).type, 'done');
+  const opening = {text: null, reply: 'Up late?'};
+  const prior = text => ({text, reply: 'Got it.'});
+  assert.deepEqual(seen, [
+    {text: null, greeting: {day: 'night', approach: 'running'}, history: []},
+    {text: 'Yes', greeting: undefined, history: [opening]},
+    {text: 'Why?', greeting: undefined, history: [opening, prior('Yes')]},
+    {text: 'Oh', greeting: undefined, history: [prior('Yes'), prior('Why?')]}
+  ]);
+  client.send({...greet, npc: 'maya', audio: true});
+  assert.equal((await client.read()).type, 'caption');
+  assert.deepEqual(await client.read(), Buffer.from('clip'));
+  assert.equal((await client.read()).type, 'done');
+  assert.deepEqual(seen.at(-1).history, []);
+});
+
+test('only admitted greetings count against the same durable budget as questions, including failures', async t => {
+  let calls = 0;
+  const {connect, restart} = await listen(t, async () => {
+    if (++calls === 1) throw Error('Provider unavailable');
+    return 'Answer';
+  }, {limit: 3});
+  const client = await connect();
+  client.send(greet);
+  assert.match((await client.read()).message, /unavailable/);
+  client.send(greet);
+  assert.match((await client.read()).message, /already/);
+  assert.equal((await client.turn({npc: 'maya'})).type, 'done');
+  client.send({...greet, npc: 'maya'});
+  assert.match((await client.read()).message, /already/);
+  client.send({...greet, npc: 'tara'});
+  assert.equal((await client.read()).type, 'done');
+  await restart();
+  assert.match((await (await connect()).turn()).message, /daily/i);
+  assert.equal(calls, 3);
+});
+
+test('a burst of greetings leaves room for direct questions and releases slots on completion', async t => {
+  let release;
+  const pending = new Promise(resolve => { release = resolve; });
+  const {connect} = await listen(t, async ({greeting, caption}) => {
+    if (greeting) {
+      caption('Started');
+      await pending;
+    }
+    return 'Answer';
+  });
+  const [a, b, c] = await Promise.all([connect(), connect(), connect()]);
+  for (const client of [a, b]) {
+    client.send(greet);
+    assert.equal((await client.read()).type, 'caption');
+  }
+  c.send(greet);
+  assert.match((await c.read()).message, /busy/);
+  assert.equal((await c.turn({npc: 'maya'})).type, 'done');
+  release();
+  for (const client of [a, b]) assert.equal((await client.read()).type, 'done');
+  c.send(greet);
+  assert.equal((await c.read()).type, 'caption');
+  assert.equal((await c.read()).type, 'done');
 });
 
 test('ordered captions and audio, with just two turns of memory per NPC per socket', async t => {

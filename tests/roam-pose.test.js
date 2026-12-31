@@ -21,6 +21,36 @@ test('Free roam builds just the two body meshes and empty gloves for WebGL',()=>
   assert.equal(meshes[2].vertices.length,ArenaPeople.relaxedHands().vertices.length);
 });
 
+test('the current model worker serves both pre-NPC tabs and new Free roam tabs',()=>{
+  class WorkerGlobalScope {}
+  function receive(version) {
+    let meshes;
+    const self=Object.assign(new WorkerGlobalScope(),{
+      name:'explorer',location:{href:'https://example.org/models.js?v='+version},
+      postMessage(data){meshes=data;}
+    });
+    runInNewContext(source,{WorkerGlobalScope,self,URL});
+    return meshes;
+  }
+  const legacy=receive(2),current=receive(3);
+  assert.equal(legacy.length,3);
+  assert.equal(current.length,5);
+  assert.deepEqual(Array.from(legacy,m=>m.indices.length),Array.from(current.slice(0,3),m=>m.indices.length));
+});
+
+test('a new tab rebuilds Free roam models if a stale worker replies',async()=>{
+  let terminated=false;
+  class Worker {
+    constructor(){queueMicrotask(()=>this.onmessage({data:buildArenaMeshes(true)}));}
+    terminate(){terminated=true;}
+  }
+  const prepare=runInNewContext(source+'\nprepareArenaMeshes',{Worker,setTimeout,clearTimeout});
+  const meshes=await prepare(true);
+  assert.ok(terminated);
+  assert.equal(meshes.length,5);
+  assert.ok(meshes.every(m=>m.indices.length && m.vertices.length));
+});
+
 function sample(patch={},total=0,elapsed=0) {
   const p={x:0,y:10-3.25*(patch.crouch||0),z:0,vx:0,vz:0,vy:0,yaw:0,pitch:0,
     crouch:0,grounded:true,weapon:0,equip:0,reload:0,ads:0,...patch};

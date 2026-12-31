@@ -3,10 +3,11 @@
 // Run against build:arena. No microphone, voice server or cloud account required.
 const {test,before,after}=require('node:test');
 const assert=require('node:assert/strict');
-const {once}=require('node:events');
+const {EventEmitter,once}=require('node:events');
 const {existsSync}=require('node:fs');
 const {chromium}=require('playwright-core');
 const {createServer}=require('../tools/serve-arena');
+const {openSpeech}=require('../server/sarvam');
 
 let server,browser,origin;
 before(async()=>{
@@ -91,7 +92,7 @@ function fakeVoice() {
   window.WebSocket=Socket;
 }
 
-async function open(t,phone=false) {
+async function open(t,phone=false,live=false) {
   const page=await browser.newPage({isMobile:phone,hasTouch:phone,serviceWorkers:'block',
     viewport:phone?{width:740,height:360}:{width:1200,height:720}});
   const errors=[];
@@ -112,6 +113,7 @@ async function open(t,phone=false) {
   });
   await page.addInitScript(fakeVoice);
   await page.goto(origin);
+  if(live)await page.evaluate(()=>{document.documentElement.dataset.voice='live';});
   await page.selectOption('#quality','lite');
   const activate=id=>phone?page.tap(id):page.click(id);
   await activate('#roam');
@@ -142,6 +144,41 @@ async function reply(page,text) {
   await page.locator('#localChat').getByText(text,{exact:false}).waitFor();
 }
 
+test('stopping near Tara starts one live greeting and keeps its socket for a natural follow-up',async t=>{
+  const page=await open(t,true,true);
+  await page.waitForFunction(()=>voiceProbe.sent.length);
+  const offered=await page.evaluate(()=>voiceProbe.sent);
+  assert.deepEqual(offered,[{type:'greet',npc:'tara',audio:true,day:'midday',approach:'standing'}]);
+  assert.deepEqual(await usage(page),{starts:0,sockets:1,asks:[]});
+  await reply(page,'I have two shortcuts. How attached are you to punctuality?');
+  await page.tap('#localType');
+  await page.fill('#localText','Take the scenic one.');
+  await page.tap('#localSend');
+  await checkAsk(page,'Take the scenic one.');
+  assert.equal((await usage(page)).sockets,1);
+  await reply(page,'Excellent. You can admire the same tree three times.');
+  await page.tap('#menu');await page.tap('#resume');
+  await page.waitForTimeout(1450);
+  assert.equal(await page.evaluate(()=>voiceProbe.sent.length),2);
+});
+
+test('talking first preempts the automatic call and a late greeting cannot replace a typed draft',async t=>{
+  const page=await open(t,false,true);
+  await page.keyboard.press('Tab');
+  await listening(page,true);
+  await page.waitForTimeout(1400);
+  assert.deepEqual(await usage(page),{starts:1,sockets:0,asks:[]});
+  await page.keyboard.press('Tab');
+  await page.click('#menu');await page.click('#resume');
+  await page.waitForFunction(()=>voiceProbe.sent.some(m=>m.type==='greet'));
+  await page.keyboard.press('Enter');
+  await page.fill('#localText','My draft');
+  await page.evaluate(()=>voiceProbe.sockets[0].reply({type:'caption',text:'Too late'}));
+  assert.equal(await page.inputValue('#localText'),'My draft');
+  assert.doesNotMatch(await page.textContent('#localChat'),/Too late/);
+  assert.ok(await page.evaluate(()=>voiceProbe.sockets[0].readyState===WebSocket.CLOSED));
+});
+
 test('Tab near Tara sends only the final transcript and shows the returned caption',async t=>{
   const page=await open(t);
   await page.keyboard.press('Tab');
@@ -157,6 +194,63 @@ test('Tab near Tara sends only the final transcript and shows the returned capti
   await page.waitForSelector('#home:visible');
   await page.waitForFunction(()=>voiceProbe.sockets.every(s=>s.readyState===WebSocket.CLOSED));
   assert.equal(await page.isVisible('#localChat'),false);
+});
+
+test('streamed WAV chunks play before done, join on the audio clock and stop on interruption',async t=>{
+  // Feed synthetic 24 kHz mono PCM through the server's real WAV framing.
+  const frames=[],provider=new EventEmitter();
+  provider.send=provider.close=provider.terminate=()=>{};
+  const speech=openSpeech({key:'test',speaker:'shubh',connect:()=>provider,
+    voice:bytes=>frames.push(bytes.toString('base64'))});
+  t.after(speech.close);
+  const result=speech.speak('Follow me.');
+  provider.emit('open');
+  const send=event=>provider.emit('message',Buffer.from(JSON.stringify(event)),false);
+  for(const seconds of [.5,3,.75]) {
+    const pcm=Buffer.alloc(24000*2*seconds);
+    pcm.writeInt16LE(100);
+    send({type:'audio',data:{content_type:'audio/pcm',audio:pcm.toString('base64')}});
+  }
+  send({type:'event',data:{event_type:'final'}});
+  await result;
+
+  const page=await open(t);
+  await page.keyboard.press('Enter');
+  await page.fill('#localText','Which way?');
+  await page.keyboard.press('Enter');
+  await checkAsk(page,'Which way?');
+  await page.evaluate(frames=>{
+    // Let Chromium decode and play on its real (muted) audio device.
+    const clips=voiceProbe.clips=[],start=AudioBufferSourceNode.prototype.start;
+    AudioBufferSourceNode.prototype.start=function(...args) {
+      start.apply(this,args);
+      if(args.length!==1 || this.buffer.numberOfChannels!==1)return;
+      const clip={time:args[0],duration:this.buffer.duration,ended:false,stopped:false};
+      clips.push(clip);
+      this.addEventListener('ended',()=>{clip.ended=true;});
+      const stop=this.stop;
+      this.stop=(...args)=>{clip.stopped=true;stop.apply(this,args);};
+    };
+    const socket=voiceProbe.sockets.at(-1);
+    socket.reply({type:'caption',text:'Follow me.'});
+    for(const frame of frames) {
+      const data=Uint8Array.from(atob(frame),c=>c.charCodeAt(0)).buffer;
+      socket.emit(new MessageEvent('message',{data}));
+    }
+  },frames);
+  await page.waitForFunction(()=>voiceProbe.clips[0]?.ended);
+  const clips=await page.evaluate(()=>voiceProbe.clips);
+  assert.deepEqual(clips.map(c=>c.duration),[.5,3,.75]);
+  assert.equal(clips[1].time,clips[0].time+clips[0].duration);
+  assert.equal(clips[2].time,clips[1].time+clips[1].duration);
+  assert.deepEqual(clips.map(c=>c.ended),[true,false,false]);
+  assert.equal(await page.evaluate(()=>{
+    voiceProbe.sockets.at(-1).reply({type:'done'});
+    return voiceProbe.clips.some(c=>c.stopped);
+  }),false);
+  await page.keyboard.press('Enter');
+  await page.waitForSelector('#localText:focus');
+  assert.deepEqual(await page.evaluate(()=>voiceProbe.clips.map(c=>c.stopped)),[false,true,true]);
 });
 
 test('Enter lets a nearby player type without starting recognition, then leaving cancels the turn',async t=>{
