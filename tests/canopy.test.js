@@ -51,3 +51,22 @@ test('canopy batches preserve edge leaves, partial tails and order without re-up
   assert.equal(update(eye,frustum,upload),16);
   assert.deepEqual(uploads[2],uploads[1]);
 });
+
+test('alternating the wide and magnified frusta reuses each view’s foliage buffer',()=>{
+  const bytes=new ArrayBuffer(8+32*16),xyz=new Int16Array(bytes,8);
+  for(let i=0;i<32;i++)xyz.set([(i<16?0:36)*32,0,-60*32],i*8);
+  const eye=[759,0,512],main=createArenaFrustum(),scope=createArenaFrustum();
+  const update=createArenaCanopy(bytes,135),uploads=[];
+  const upload=(packed,size)=>uploads.push(size/16);
+  for(const yaw of [0,.001,.002]) {
+    const c=Math.cos(yaw),s=Math.sin(yaw),basis=[c,0,s,0,1,0,s,0,-c];
+    main.set(basis,1,1);scope.set(basis,6,6);
+    assert.equal(update(eye,main,upload),32);
+    assert.equal(update(eye,scope,upload,true),16);
+  }
+  assert.deepEqual(uploads,[32,16]);
+  assert.equal(update([0,0,0],scope,upload,true),0);
+  assert.equal(update(eye,main,upload),32);
+  assert.equal(update(eye,scope,upload,true),16);
+  assert.deepEqual(uploads,[32,16,16]);
+});

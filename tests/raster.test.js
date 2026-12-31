@@ -147,6 +147,24 @@ test('supply panels share wall, player and terrain depth without entering the sc
   for(let y=0;y<12;y++)for(let x=8;x<15;x++)assert.equal(clipped.at(x,y),green);
 });
 
+test('one-pixel strips on a moving sight preserve both edges and the winning depth',async()=>{
+  const {view,show}=await load();
+  const tile=view.pose(0,sprite());
+  for(const [width,height,sight] of [[33,19,false],[17,13,true]]) {
+    for(const col of [0,1,width-2,width-1]) {
+      const yaw=col*.017;
+      view.begin({x:759,y:2,z:512},width,height,sight?48:12,
+        Math.sin(yaw),Math.cos(yaw),0,1,false,sight);
+      const left=col-width/2,right=left+1;
+      view.panel(left,-24,1, right,-24,1, right,24,1, left,24,1, 0xfface518);
+      view.figure(tile,0,0,width,height,1.2,0);
+      const {at}=show();
+      for(let y=0;y<height;y++)for(let x=0;x<width;x++)
+        assert.equal(at(x,y),x===col?0xfface518:red);
+    }
+  }
+});
+
 test('Lite clips subpixel poses, refreshes detached views and keeps existing tile addresses',async()=>{
   const {view,begin,show}=await load();
   begin();

@@ -58,7 +58,10 @@ function createArenaFrustum() {
 function createArenaCanopy(bytes,reach) {
   const source=new Uint8Array(bytes,8),xyz=new Int16Array(bytes,8);
   const batch=16,step=batch*16,groups=Math.ceil(source.length/step);
-  const boxes=new Float32Array(groups*6),visible=new Uint8Array(groups);
+  const boxes=new Float32Array(groups*6);
+  // Each camera retains only its visibility bits and count. The bounds and
+  // upload scratch space are shared since WebGL copies the data on upload.
+  const cameras=[0,1].map(()=>({visible:new Uint8Array(groups),count:0}));
   const packed=new Uint8Array(source.length);
   for(let i=0;i<groups;i++) {
     const start=i*batch*8,end=Math.min(start+batch*8,xyz.length);
@@ -75,8 +78,8 @@ function createArenaCanopy(bytes,reach) {
   // Two signed byte axes scaled by 1/28 plus wind displacement < 10
   // per axis. The shader still applies exact distance fade and animation.
   const range=(reach+.01)**2;
-  let count=0;
-  return function update(eye,frustum,upload) {
+  return function update(eye,frustum,upload,objective=false) {
+    const camera=cameras[+objective],visible=camera.visible;
     let changed=false;
     for(let i=0,j=0;i<groups;i++,j+=6) {
       const x=boxes[j]-eye[0],y=boxes[j+1]-eye[1],z=boxes[j+2]-eye[2];
@@ -96,9 +99,9 @@ function createArenaCanopy(bytes,reach) {
         size+=end-start;
       }
       if(size)upload(packed,size);
-      count=size/16;
+      camera.count=size/16;
     }
-    return count;
+    return camera.count;
   };
 }
 
@@ -511,8 +514,16 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
       return mix(color,mix(haze,horizon,scatter),amount);
     }
   `;
-  const scene=program(view+`
+  // A single pan can cover several overlapping walls, trees and terrain
+  // surfaces. Determine the nearest opaque triangle before doing the
+  // material, lighting and shadow work. Both passes must project identically.
+  const geometry=view+`
+    invariant gl_Position;
     layout(location=0) in vec3 pos;
+    vec4 campusPosition(){return project((pos-eye)*basis);}
+  `;
+  const depthOnly=program(geometry+'void main(){gl_Position=campusPosition();}','void main(){}');
+  const scene=program(geometry+`
     layout(location=1) in vec3 tint;
     layout(location=2) in vec4 surface;
     out vec3 point,base,soft;
@@ -529,7 +540,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
         soft=vec3(st.x,1.-abs(st.x)-abs(st.y),st.y);
         if(soft.y<0.)soft.xz=(1.-abs(soft.zx))*mix(vec2(-1.),vec2(1.),step(vec2(0.),soft.xz));
       }
-      gl_Position=project((point-eye)*basis);
+      gl_Position=campusPosition();
     }`,lighting+`
     uniform highp sampler2DArray textures;
     uniform highp sampler2DShadow figures;
@@ -752,6 +763,10 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
   const multi = gl.getExtension('WEBGL_multi_draw');
   const counts = new Int32Array(chunks), offsets = new Int32Array(chunks);
   const frustum=createArenaFrustum();
+  function drawRanges(n) {
+    if (multi) multi.multiDrawElementsWEBGL(gl.TRIANGLES,counts,0,gl.UNSIGNED_INT,offsets,0,n);
+    else for (let i=0;i<n;i++) gl.drawElements(gl.TRIANGLES,counts[i],gl.UNSIGNED_INT,offsets[i]);
+  }
   function drawCampus(eye, basis, fx, fy) {
     frustum.set(basis,fx,fy);
     let n = 0;
@@ -765,9 +780,17 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
       if (n && offsets[n-1]+counts[n-1]*4 === start) counts[n-1]+=boxes[i+1];
       else {offsets[n]=start; counts[n++]=boxes[i+1];}
     }
+    if (!n) return;
     gl.bindVertexArray(map);
-    if (multi && n) multi.multiDrawElementsWEBGL(gl.TRIANGLES,counts,0,gl.UNSIGNED_INT,offsets,0,n);
-    else for (let i=0;i<n;i++) gl.drawElements(gl.TRIANGLES,counts[i],gl.UNSIGNED_INT,offsets[i]);
+    gl.useProgram(depthOnly.p);
+    gl.uniform3fv(depthOnly.at('eye'),eye);
+    gl.uniformMatrix3fv(depthOnly.at('basis'),false,basis);
+    gl.uniform2f(depthOnly.at('focal'),fx,fy);
+    gl.colorMask(false,false,false,false);
+    drawRanges(n);
+    gl.colorMask(true,true,true,true);
+    gl.useProgram(scene.p);
+    drawRanges(n);
   }
 
 
@@ -806,20 +829,25 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,sprig);
     gl.generateMipmap(gl.TEXTURE_2D);
     gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
-    const vao=resource('VertexArray');
-    gl.bindVertexArray(vao);
     const reach=handheld?135:264,update=createArenaCanopy(leafBytes,reach);
-    const branches=resource('Buffer');
-    gl.bindBuffer(gl.ARRAY_BUFFER,branches);
-    function upload(packed,size) {
+    // The narrow and peripheral frusta rarely see the same leaves. Keep a
+    // buffer for each so a pan doesn't invalidate both on every frame.
+    function layer() {
+      const vao=resource('VertexArray'),branches=resource('Buffer');
+      gl.bindVertexArray(vao);
       gl.bindBuffer(gl.ARRAY_BUFFER,branches);
-      gl.bufferData(gl.ARRAY_BUFFER,packed,gl.DYNAMIC_DRAW,0,size);
+      for (const [i,n,type,offset] of [[0,3,gl.SHORT,0],[1,3,gl.BYTE,6],[2,3,gl.BYTE,9],[3,4,gl.UNSIGNED_BYTE,12]]) {
+        gl.vertexAttribPointer(i,n,type,i===3,16,offset);
+        gl.vertexAttribDivisor(i,1);
+        gl.enableVertexAttribArray(i);
+      }
+      function upload(packed,size) {
+        gl.bindBuffer(gl.ARRAY_BUFFER,branches);
+        gl.bufferData(gl.ARRAY_BUFFER,packed,gl.DYNAMIC_DRAW,0,size);
+      }
+      return {vao,upload};
     }
-    for (const [i,n,type,offset] of [[0,3,gl.SHORT,0],[1,3,gl.BYTE,6],[2,3,gl.BYTE,9],[3,4,gl.UNSIGNED_BYTE,12]]) {
-      gl.vertexAttribPointer(i,n,type,i===3,16,offset);
-      gl.vertexAttribDivisor(i,1);
-      gl.enableVertexAttribArray(i);
-    }
+    const main=layer(),scope=roaming?null:layer();
     const twigs=program(view+`
       layout(location=0) in vec3 packedPos;
       layout(location=1) in vec3 across;
@@ -865,8 +893,9 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     setLighting(twigs);
     gl.uniform1i(twigs.at('mask'),6);
     gl.uniform1f(twigs.at('reach'),reach);
-    return (eye,basis,fx,fy,flash,time)=>{
-      const count=update(eye,frustum,upload);
+    return (eye,basis,fx,fy,flash,time,objective)=>{
+      const {vao,upload}=objective?scope:main;
+      const count=update(eye,frustum,upload,objective);
       gl.bindVertexArray(vao);
       gl.useProgram(twigs.p);
       gl.uniform3fv(twigs.at('eye'),eye);
@@ -885,6 +914,34 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
   // to the rear glass instead of zooming the entire canvas. Both views
   // share this frame's player poses, lighting, scene and shadow textures.
   function makeOptic() {
+    // The coating is opaque. Write a conservative near-depth disc into
+    // the peripheral view and a matching exterior ring into the objective.
+    // Early depth testing skips terrain and sky shading that cannot be seen.
+    const mask=program(`
+      uniform vec2 centre,extent,radii;
+      void main(){
+        float a=float(gl_VertexID>>1)*(6.28318530718/32.);
+        vec2 p=vec2(cos(a),sin(a))*radii[gl_VertexID&1];
+        gl_Position=vec4(centre+extent*p,-1.,1.);
+      }`,`out vec4 pixel; void main(){pixel=vec4(0.,0.,0.,1.);}`);
+    function cover(o,w,h,span,size) {
+      const unit=Math.min(w,h),through=!!size;
+      gl.useProgram(mask.p);
+      gl.bindVertexArray(null);
+      if(through) {
+        // The distortion moves samples toward the shot axis by at most
+        // 2.2%. Retain bilinear neighbours and circumscribe the 32-gon.
+        const radius=(1.039*o.radius+.022*Math.hypot(o.x,o.y))/span;
+        gl.uniform2f(mask.at('centre'),2*o.x/span,-2*o.y/span);
+        gl.uniform2f(mask.at('extent'),2,2);
+        gl.uniform2f(mask.at('radii'),(radius+2/size)*1.005,2);
+      } else {
+        gl.uniform2f(mask.at('centre'),2*o.x*unit/w,-2*o.y*unit/h);
+        gl.uniform2f(mask.at('extent'),2*unit/w,2*unit/h);
+        gl.uniform2f(mask.at('radii'),0,Math.max(0,o.radius-2/unit));
+      }
+      gl.drawArrays(gl.TRIANGLE_STRIP,0,66);
+    }
     const lens=program(`
       uniform vec2 centre,extent;
       out vec2 lensUV;
@@ -965,7 +1022,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
       gl.drawArrays(gl.TRIANGLES,0,3);
       gl.enable(gl.DEPTH_TEST);
     }
-    return {lensSize,through,showGlass};
+    return {lensSize,through,showGlass,cover,discardDepth:[gl.DEPTH_ATTACHMENT]};
   }
   // Exploration never renders an optic. Avoid allocating its second color
   // and depth targets, especially on devices with limited graphics memory.
@@ -1042,11 +1099,12 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
         gl.uniform2f(shader.at('focal'),fX,fy);
       }
       drawCampus(eye,basis,fX,fy);
-      drawLeaves(eye,basis,fX,fy,flash,fx.elapsed);
+      drawLeaves(eye,basis,fX,fy,flash,fx.elapsed,objective);
       gl.useProgram(sky.p);gl.bindVertexArray(null);gl.drawArrays(gl.TRIANGLES,0,3);
       actor.draw(me,players,fx,{eye,basis,focal:[fX,fy],flash,aspect:w/h,objective});
     }
     const o=fx.optic,fy=unitFocal*(o?o.peripheral:fx.zoom);
+    if(o && optic)optic.cover(o,w,h);
     pass(o?{...fx,zoom:o.peripheral}:fx,fy*h/w,fy,false);
     if(o && optic) {
       const {lensSize,through,showGlass}=optic;
@@ -1058,7 +1116,9 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
       gl.bindFramebuffer(gl.FRAMEBUFFER,through);
       gl.viewport(0,0,size,size);
       gl.clear(gl.DEPTH_BUFFER_BIT);
+      if(!o.square)optic.cover(o,w,h,span,size);
       pass(fx,power,power,true);
+      gl.invalidateFramebuffer(gl.FRAMEBUFFER,optic.discardDepth);
       gl.bindFramebuffer(gl.FRAMEBUFFER,null);
       gl.viewport(0,0,W,H);
       showGlass(o,span,size/lensSize,w,h,pulse);

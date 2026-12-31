@@ -329,6 +329,20 @@ function createMapView(canvas, world, walker, roam=false) {
     const dx=x-eye.x,dy=y-eye.y,dz=z-eye.z,r=Math.hypot(dx,dy,dz);
     return ArenaMotion.trace(walker,world,eye,[dx/r,dy/r,dz/r],r)<r-.33;
   }
+  // Both projections share the same eye and static cover. A turn alone
+  // cannot change which wall lies between the eye and an impact. Moving
+  // particles, camera bob and recoil invalidate the ray at either end.
+  const cover=new WeakMap(),muzzles=[];
+  function hidden(point) {
+    const {x,y,z}=point;
+    let ray=cover.get(point);
+    if(ray && ray.x===x && ray.y===y && ray.z===z &&
+       ray.ex===eye.x && ray.ey===eye.y && ray.ez===eye.z)return ray.blocked;
+    if(!ray)cover.set(point,ray={});
+    ray.x=x;ray.y=y;ray.z=z;
+    ray.ex=eye.x;ray.ey=eye.y;ray.ez=eye.z;
+    return ray.blocked=occluded(x,y,z);
+  }
   const corners=[[],[],[],[]];
   function solidPanel(item,points,tint) {
     for(let i=0;i<4;i++) {
@@ -357,7 +371,8 @@ function createMapView(canvas, world, walker, roam=false) {
     if(atlas===unarmed || p.equip || fx.flashes[i]==null)return;
     const k=ArenaFire.flash(p.weapon,fx.now-fx.flashes[i],fx.dt);
     if(!k)return;
-    const tip=ArenaPose.character(p,fx,i).tip;
+    // A second projection does not require solving the same full-body pose.
+    const tip=muzzles[i]??=ArenaPose.character(p,fx,i).tip;
     const [tx,ty,tz]=project(...tip);
     if(tz<.45 || Math.abs(tx/tz)>W/2+24 || Math.abs(ty/tz)>H/2+24 || occluded(...tip))return;
     const r=ArenaFire.profiles[p.weapon].radius*f/tz*(.59+.41*k);
@@ -434,7 +449,7 @@ function createMapView(canvas, world, walker, roam=false) {
       const head=ArenaFire.streak(trail,fx.now);
       if(!head)continue;
       const {x,y,z}=trail.to,[a,b,d]=project(x,y,z);
-      if(d<2.7 || Math.abs(a/d)>W/2+8 || Math.abs(b/d)>H/2+8 || occluded(x,y,z))continue;
+      if(d<2.7 || Math.abs(a/d)>W/2+8 || Math.abs(b/d)>H/2+8 || hidden(trail.to))continue;
       const tint=trail.hit?(trail.critical?'#ffac3f':'#bbff52'):'#ffbf5b';
       const aim=trail.who===fx.id && !fx.third && fx.actors?.[fx.id]?.ads>.5;
       if(!fx.low && !aim) {
@@ -461,7 +476,7 @@ function createMapView(canvas, world, walker, roam=false) {
         const [nx,ny,nz]=b.normal,dx=eye.x-b.x,dy=eye.y-b.y,dz=eye.z-b.z;
         const facing=dx*nx+dy*ny+dz*nz;
         const radius=.215*b.power*f/d;
-        if(facing<=0 || radius<.54 || d>120*fx.zoom || occluded(b.x,b.y,b.z))continue;
+        if(facing<=0 || radius<.54 || d>120*fx.zoom || hidden(b))continue;
         g.save();g.globalAlpha=Math.min(.89,k*4);
         const angle=Math.atan2((nx*S-nz*C)*U-ny*V,nx*C+nz*S);
         g.fillStyle='#241e19';g.beginPath();
@@ -469,7 +484,7 @@ function createMapView(canvas, world, walker, roam=false) {
         g.fill();g.restore();
         continue;
       }
-      if (occluded(b.x,b.y,b.z)) continue;
+      if (hidden(b)) continue;
       g.save();
       g.translate(x/d,y/d);g.rotate(b.angle);g.globalAlpha=k;
       const scale=Math.max(1.25,f/d*.107);
@@ -488,6 +503,19 @@ function createMapView(canvas, world, walker, roam=false) {
     }
   }
 
+  // The WASM shadow pass uses a bounded footprint around a point five
+  // units down the sun vector. Reject complete misses before decoding
+  // and tinting a 192px pose tile. Shadows can enter the view even when
+  // their owner is offscreen, so test the footprint, not the actor.
+  let offsetX,offsetZ,reach;
+  function shadowVisible(p,ground) {
+    const dx=p.x+offsetX-eye.x,dz=p.z+offsetZ-eye.z,dy=ground-eye.y;
+    const forward=dx*S-dz*C,far=forward*V+dy*U+reach;
+    if(far<=0 || dy>.01)return false;
+    // Allow a pixel of integer scanline rounding at all four edges.
+    return (Math.abs(dx*C+dz*S)-reach)*f<=(W/2+1)*far &&
+      (Math.abs(forward*U-dy*V)-reach*Math.abs(U))*f<=(H/2+1)*far;
+  }
   function landscape(players,fx) {
     const me=eye;
     g.setTransform(1,0,0,1,W/2,H/2);
@@ -496,9 +524,10 @@ function createMapView(canvas, world, walker, roam=false) {
       if(atlasReady)for(const [i,p] of players.entries()) {
         if(!p || p.respawn || p.away || (p.npc && atlas!==unarmed) ||
            (p.x-eye.x)**2+(p.z-eye.z)**2>165*165)continue;
+        const ground=walker.floor([p.x,p.z]);
+        if(!shadowVisible(p,ground))continue;
         const direction=(Math.round((p.yaw-(light?.angle??2.04))*4/Math.PI)+16)%8;
         const profile=tile(direction,rowOf(p,fx.steps[i]),p.npc && p.color || fx.colors[i],p.npc && p);
-        const ground=walker.floor([p.x,p.z]);
         software.shadow(profile,p.x,ground,p.z,Math.min(0,ground-(p.y-10+3.25*p.crouch))*14.37);
       }
       if(software.panel)meshes(fx);
@@ -577,7 +606,11 @@ function createMapView(canvas, world, walker, roam=false) {
   function draw(self,players,fx) {
     const started=performance.now();
     const next=typeof liteDaylight==='function'?liteDaylight():null;
-    if(light!==next){light=next;cache.clear();colors.clear();}
+    if(light!==next) {
+      light=next;cache.clear();colors.clear();
+      offsetX=-5*(light?.sun[0]??-1.12);offsetZ=-5*(light?.sun[1]??.57);
+      reach=.05+Math.max(14,1.6*Math.hypot(offsetX,offsetZ)+2);
+    }
     const w=canvas.clientWidth,h=canvas.clientHeight;
     const k=Math.min(1,1024/w,600/h,Math.sqrt(pixelBudget/Math.max(1,w*h)));
     W=Math.max(1,Math.round(w*k)); H=Math.max(1,Math.round(h*k));
@@ -589,6 +622,7 @@ function createMapView(canvas, world, walker, roam=false) {
     const optic=atlas!==unarmed && sights[self.weapon] ? fx.optic : null;
     eye=me; f=(optic?optic.peripheral:fx.zoom)*H*.675*Math.min(1,Math.max(.62,W/H));
     S=Math.sin(me.yaw); C=Math.cos(me.yaw); U=Math.sin(me.pitch); V=Math.cos(me.pitch);
+    muzzles.length=0;
     landscape(players,fx);
     if (held && optic?.amount>0 && optic.radius>0) sight(self,players,fx);
     else if (held && !(self.weapon===3 && self.ads>.88)) first(self,fx);

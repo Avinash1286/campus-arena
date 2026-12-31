@@ -69,6 +69,7 @@ const integerBias:f32=12582912;
 function half(y1:f32,start:i32,end:i32,ax:f32,az:f32,bx:f32,bz:f32,
               ca:f32,da:f32,cb:f32,db:f32):void {
   const diff=<f32>start-y1;
+  const depthOffset=depth-color;
   ax+=ca*diff;az+=da*diff;bx+=cb*diff;bz+=db*diff;
   for(let y=start;y<end;y++) {
     const a=edge(ax),b=edge(bx);
@@ -76,14 +77,17 @@ function half(y1:f32,start:i32,end:i32,ax:f32,az:f32,bx:f32,bz:f32,
     if(right>left){
       const dz=(bz-az)/(bx-ax);
       let at=az+dz*(<f32>left-ax);
-      const limit=4*(y*w+right);
-      for(let index=4*(y*w+left);index<limit;index+=4) {
-        if(at>load<f32>(depth+index)) {
-          store<f32>(depth+index,at);
-          store<u32>(color+index,drawColor);
+      // The clipped span contains at least one pixel. Walk depth directly,
+      // deriving a colour address only for a fragment that wins its test.
+      let ptr=depth+4*(y*w+left);
+      const limit=ptr+4*(right-left);
+      do {
+        if(at>load<f32>(ptr)) {
+          store<f32>(ptr,at);
+          store<u32>(ptr-depthOffset,drawColor);
         }
-        at+=dz;
-      }
+        ptr+=4;at+=dz;
+      } while(ptr<limit);
     }
     ax+=ca;az+=da;bx+=cb;bz+=db;
   }
@@ -177,9 +181,6 @@ function scenery(chunks:usize,n:i32,data:usize):void {
 }
 
 // Atlas base covers 1536x1024 world units. Its court inset starts at x=1536.
-@inline function texel(u:i32,v:i32):u32 {
-  return load<u32>(atlas+4*(v*2560+u));
-}
 @inline function ground(x:f32,z:f32,footprint:f32):u32 {
   if(x<0 || x>=1534 || z<0 || z>=1022)return 0xff849782;
   const detail=x>=233 && x<488 && z>=318 && z<573;
@@ -187,11 +188,14 @@ function scenery(chunks:usize,n:i32,data:usize):void {
   // Keep the same eight fractional bits for bilinear weights. Even the
   // rightmost inset texel fits in 20 bits after scaling.
   const a=whole(Mathf.floor(x*256)),b=whole(Mathf.floor(z*256));
-  const u=a>>8,v=b>>8;
-  if(footprint>.74)return texel(u,v);
+  // Use one base address plus constant WebAssembly load offsets for the
+  // three adjacent texels. The distant sample needs only the first tap.
+  const row=2560*4;
+  const source=atlas+row*(b>>8)+4*(a>>8),first=load<u32>(source);
+  if(footprint>.74)return first;
   const fx=<u32>(a&255),fz=<u32>(b&255);
-  return lerpColor(lerpColor(texel(u,v),texel(u+1,v),fx),
-                   lerpColor(texel(u,v+1),texel(u+1,v+1),fx),fz);
+  return lerpColor(lerpColor(first,load<u32>(source,4),fx),
+                   lerpColor(load<u32>(source,row),load<u32>(source,row+4),fx),fz);
 }
 
 function background(floor:f32,panorama:usize):void {

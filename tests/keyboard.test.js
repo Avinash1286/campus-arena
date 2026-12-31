@@ -102,6 +102,24 @@ test('a desktop scoreboard click dismisses the board without firing or capturing
   assert.equal(await page.textContent('#mag'),rounds);
 });
 
+test('right drag still tracks through the sight when pointer lock is denied',async t=>{
+  const page=await practice(t);
+  await page.evaluate(()=>{
+    document.getElementById('game').requestPointerLock=()=>Promise.reject(new DOMException('Denied','NotAllowedError'));
+  });
+  const rounds=await page.textContent('#mag');
+  await page.mouse.move(510,342);
+  await page.mouse.down({button:'right'});
+  await page.waitForSelector('#cross.glass',{state:'attached'});
+  assert.equal(await page.evaluate(()=>!!document.pointerLockElement),false);
+  const heading=await page.locator('#compass').evaluate(canvas=>canvas.toDataURL());
+  await page.mouse.move(608,335,{steps:3});
+  await page.waitForFunction(before=>document.getElementById('compass').toDataURL()!==before,heading);
+  await page.mouse.up({button:'right'});
+  await page.waitForSelector('#cross.glass',{state:'detached'});
+  assert.equal(await page.textContent('#mag'),rounds);
+});
+
 test('a mouse can fire, release and fire again while right-click remains held',async t=>{
   const page=await practice(t);
   await page.mouse.move(510,342);

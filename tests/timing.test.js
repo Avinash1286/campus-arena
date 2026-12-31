@@ -18,18 +18,20 @@ const noop=()=>{};
 // Rendering is inert. The audio tests inspect the mixer after these calls.
 async function session(game=ArenaGame.createDuel(world)) {
   let frame,now=1000;
-  const inputs=[],keys={},elements={},sounds=[],pointer={};
+  const inputs=[],keys={},elements={},sounds=[],pointer={},events={};
   const navigation={radar:0,compass:0};
   const canvas=new Proxy({drawImage(){navigation.radar++;}},{get:(obj,key)=>obj[key]??noop});
   const element=()=>({dataset:{},classList:{add:noop,remove:noop,toggle:noop,contains:()=>false},
     style:{setProperty:noop},firstElementChild:{style:{}},getContext:()=>canvas,
     focus:noop,addEventListener:noop,setAttribute:noop,append:noop,replaceChildren:noop});
+  const document={body:element(),getElementById:id=>elements[id]??=(id==='game'?
+    {...element(),addEventListener:(name,fn)=>{pointer[name]=fn;}}:element()),
+    addEventListener:(name,fn)=>{events[name]=fn;},createElement:element,createElementNS:element,
+    elementFromPoint:()=>({closest:()=>elements.aim})};
   const create=runInNewContext(script+'\ncreatePlay',{
     ArenaGame,ArenaMotion,ArenaPrediction,ArenaRules,ArenaGear,ArenaPose,clearTimeout,
     innerWidth:1280,innerHeight:720,
-    document:{body:element(),getElementById:id=>elements[id]??=(id==='game'?
-      {...element(),addEventListener:(name,fn)=>{pointer[name]=fn;}}:element()),
-      addEventListener:noop,createElement:element,createElementNS:element},
+    document,
     fetch:async()=>({ok:true,json:async()=>world}),matchMedia:()=>({matches:false}),
     performance:{now:()=>now},addEventListener:(name,fn)=>{keys[name]=fn;},
     requestAnimationFrame:fn=>{frame=fn;},cancelAnimationFrame:noop,
@@ -56,8 +58,134 @@ async function session(game=ArenaGame.createDuel(world)) {
     const target={closest:selector=>selector==='button'?elements[button]:null};
     pointer['pointer'+type]({pointerType:'touch',pointerId:id,clientX:x,clientY:y,target,button:0});
   }
-  return {draw,press,release,receive,sounds,inputs,elements,finger,navigation};
+  function mouse(type,x,y,button=2) {
+    const target={closest:()=>null};
+    pointer['pointer'+type]({pointerType:'mouse',pointerId:1,clientX:x,clientY:y,target,button});
+    if(type==='up')keys.mouseup({button});
+  }
+  const chord=down=>down ? pointer.mousedown({button:0,buttons:3,target:{closest:()=>null}}) :
+    keys.mouseup({button:0,buttons:2});
+  function unlockMouse() {document.pointerLockElement=null;events.pointerlockchange();}
+  function lockMouse() {
+    document.pointerLockElement=elements.game;
+    events.pointerlockchange();
+    return (movementX,movementY)=>events.mousemove({movementX,movementY});
+  }
+  return {draw,press,release,receive,sounds,inputs,elements,finger,navigation,mouse,lockMouse,unlockMouse,chord};
 }
+
+async function scopedSession() {
+  const game=ArenaGame.createDuel(world);
+  Object.assign(game.peek()[0],ArenaGame.freshArms(3));
+  const f=await session(game);
+  f.elements.fire.getBoundingClientRect=()=>({left:570,top:210,width:60,height:60});
+  return f;
+}
+
+test('holding Aim tracks immediately outside the Fire path without latching or firing on release',async()=>{
+  const f=await scopedSession();
+  f.finger('down',2,540,185,'aim');
+  f.draw(67);f.draw(51);
+  const before=f.elements.lastFrame.me.yaw;
+  assert.equal(f.elements.lastFrame.fx.zoom,6);
+  const count=f.inputs.length;
+  f.finger('move',2,520,185,'aim');
+  f.draw(4);
+  const after=f.elements.lastFrame;
+  assert.equal(f.inputs.length,count,'tracking should not need another input tick');
+  assert.ok(Math.abs(ArenaMotion.wrap(after.fx.view.yaw-before)+20*3/720/6**.86)<1e-8);
+  f.finger('move',2,600,240,'aim');
+  f.draw(42);
+  f.finger('up',2,540,185,'aim');
+  f.draw(20);
+  assert.equal(f.inputs.at(-1).aim,false);
+  assert.ok(f.inputs.every(c=>!c.fire));
+});
+
+test('sliding from Aim to Fire in small steps preserves the line of sight until the trigger',async()=>{
+  const f=await scopedSession();
+  const before=f.elements.lastFrame.me.yaw;
+  f.finger('down',2,540,185,'aim');
+  for(const d of [.1,.25,.5,1]) {
+    f.finger('move',2,540+60*d,185+55*d,'aim');
+    f.draw(17);
+    assert.equal(f.inputs.at(-1).yaw,before);
+    assert.equal(f.inputs.at(-1).fire,d===1);
+  }
+  f.finger('move',2,580,240,'aim');f.draw(17);
+  assert.notEqual(f.inputs.at(-1).yaw,before);
+});
+
+test('scope responds between 60 Hz ticks with or without mouse lock and keeps the same full-zoom sensitivity',async()=>{
+  const f=await scopedSession();
+  f.mouse('down',440,300);
+  f.draw(8);
+  assert.equal(f.inputs.length,0);
+  assert.ok(Math.abs(f.elements.lastFrame.me.ads-.15*8*60/1000)<1e-8);
+  f.draw(51);f.draw(59);
+  const before=f.elements.lastFrame.fx.view;
+  assert.equal(f.elements.lastFrame.fx.zoom,6);
+  f.mouse('move',453,300);f.draw(4);
+  const unlocked=f.elements.lastFrame.fx.view;
+  assert.ok(Math.abs(ArenaMotion.wrap(unlocked.yaw-before.yaw)-13*.004/6**.86)<1e-8);
+  const move=f.lockMouse();
+  f.mouse('move',467,300);move(14,0);f.draw(4);
+  const locked=f.elements.lastFrame.fx.view;
+  assert.ok(Math.abs(ArenaMotion.wrap(locked.yaw-unlocked.yaw)-14*.0022/6**.86)<1e-8);
+  f.mouse('up',467,300);f.draw(17);
+  assert.ok(f.inputs.every(c=>!c.fire));
+  assert.equal(f.inputs.at(-1).aim,false);
+});
+
+test('iron sight magnification reaches the weapon pose without a second smoothing delay',async()=>{
+  const game=ArenaGame.createDuel(world);
+  Object.assign(game.peek()[0],ArenaGame.freshArms(4));
+  const f=await session(game);
+  f.mouse('down',440,300);
+  f.draw(68);f.draw(50);
+  assert.equal(f.elements.lastFrame.me.ads,1);
+  assert.equal(f.elements.lastFrame.fx.zoom,ArenaGame.WEAPONS[4].zoom);
+  f.mouse('up',440,300);
+  f.draw(55);f.draw(50);
+  assert.equal(f.elements.lastFrame.me.ads,0);
+  assert.equal(f.elements.lastFrame.fx.zoom,1);
+});
+
+test('a fast left click during a scoped sweep fires once at the press angle even if both buttons are released',async()=>{
+  const f=await scopedSession();
+  f.mouse('down',440,300);
+  const move=f.lockMouse();
+  f.draw(60);f.draw(60);
+  const initial=f.elements.lastFrame.fx.view;
+  move(32,-15);
+  f.chord(true);
+  move(84,32);
+  f.chord(false);
+  f.mouse('up',440,300);
+  f.draw(84);
+  const shots=f.inputs.filter(c=>c.fire),scale=.0022/6**.86;
+  assert.equal(shots.length,1);
+  assert.ok(shots[0].aim);
+  assert.ok(Math.abs(ArenaMotion.wrap(shots[0].yaw-initial.yaw)-32*scale)<1e-8);
+  assert.ok(Math.abs(shots[0].pitch-initial.pitch-15*scale)<1e-8);
+  assert.ok(Math.abs(ArenaMotion.wrap(f.inputs.at(-1).yaw-initial.yaw)-116*scale)<1e-8);
+  assert.equal(f.inputs.at(-1).aim,false);
+});
+
+test('acquiring mouse lock preserves only the initial tap and cancellation or lock loss clears pending shots',async()=>{
+  for (const end of ['up','cancel','unlock']) {
+    const f=await session(),initial=f.elements.lastFrame.fx.view;
+    f.mouse('down',440,300,0);
+    const move=f.lockMouse();
+    move(57,33);
+    if (end==='unlock') f.unlockMouse();
+    else f.mouse(end,440,300,0);
+    for(let i=0;i<4;i++)f.draw(84);
+    const shots=f.inputs.filter(c=>c.fire);
+    assert.equal(shots.length,end==='up'?1:0,end);
+    if(shots.length)assert.equal(shots[0].yaw,initial.yaw);
+  }
+});
 
 test('stationary navigation reuses both canvases, walking redraws the radar and looking redraws both',async()=>{
   const f=await session();

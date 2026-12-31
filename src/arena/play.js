@@ -235,7 +235,7 @@ function createPlay(send,leave,sound,stats) {
     }
   }
   function aim(x,y) {
-    if (!active || menu || latest.phase!=='play' || auth.respawn) return;
+    if ((!x && !y) || !active || menu || latest.phase!=='play' || auth.respawn) return;
     const rate=sensitivity/Math.pow(zoom || 1,.86);
     yaw=wrap(yaw+x*rate);pitch=clamp(pitch-y*rate,-1.29,1.29);
     swayX=clamp(swayX+x*rate,-.14,.14);swayY=clamp(swayY+y*rate,-.12,.12);
@@ -308,6 +308,7 @@ function createPlay(send,leave,sound,stats) {
     if (active) {lastFrame=performance.now();acc=0;}
   });
   document.addEventListener('pointerlockchange',()=>{
+    if (document.pointerLockElement===game && drag?.scope) drag=null;
     if (active && !document.pointerLockElement && !menu && !touch) {clear();toggleMenu(true);}
   });
   addEventListener('keydown',e=>{
@@ -375,11 +376,12 @@ function createPlay(send,leave,sound,stats) {
   }
   function startFire(point) {
     trigger=true;
-    firePointer=point;
-    if (!point.touch) {tap=true;return;}
+    if (point) firePointer=point;
     // Preserve a quick press between two slow frames. Subsequent rounds
-    // track the live thumb, even if the first frame advances several ticks.
-    firstPress??={id:point.id,yaw,pitch,weapon:slot,aim:aimLock||!!scopePointer};
+    // track live aim, even if the first frame advances several ticks. A
+    // chorded mouse press arrives via mousedown without a new pointer.
+    firstPress??={id:point?.id,mouse:!point?.touch,yaw,pitch,weapon:slot,aim:aiming()};
+    if (!point?.touch) return;
     fireButton.classList.add('tracking');
     padDirty=true;
   }
@@ -390,7 +392,16 @@ function createPlay(send,leave,sound,stats) {
     touch=finger;
     if (!touch && e.button===1) {e.preventDefault();action('pingMark');return;}
     if (!roaming && !touch && e.button===2) {
-      if (!e.target.closest('button')) {scope=true;lock();}
+      if (!e.target.closest('button')) {
+        scope=true;
+        // Track the right drag until pointer lock takes over. Browsers
+        // that refuse the lock must still allow aiming without shooting.
+        if (!document.pointerLockElement && !drag) {
+          drag={id:e.pointerId,x:e.clientX,y:e.clientY,scope:true};
+          try {e.target.setPointerCapture?.(e.pointerId);} catch {}
+        }
+        lock();
+      }
       return;
     }
     if (e.button!==0) return;
@@ -398,8 +409,9 @@ function createPlay(send,leave,sound,stats) {
     if (finger && button===aimButton && !roaming) {
       if (scopePointer) return;
       const rect=fireButton.getBoundingClientRect();
-      scopePointer={id:e.pointerId,cx:rect.left+rect.width/2,cy:rect.top+rect.height/2,
-        radius:rect.width*.53,firing:false};
+      scopePointer={id:e.pointerId,x:e.clientX,y:e.clientY,touch:true,
+        cx:rect.left+rect.width/2,cy:rect.top+rect.height/2,
+        radius:rect.width*.53,firing:false,tracking:false};
       aimButton.setAttribute('aria-pressed','true');
       fireButton.classList.add('slideTarget');
       padDirty=true;
@@ -424,20 +436,30 @@ function createPlay(send,leave,sound,stats) {
   });
   game.addEventListener('pointermove',e=>{
     if (e.pointerId===stick) return push(e);
-    // Move between the two controls without pulling the sight off target.
-    // The point where the thumb reaches Fire becomes the new look origin.
-    if (scopePointer?.id===e.pointerId && !scopePointer.firing) {
-      if (!firePointer && Math.hypot(e.clientX-scopePointer.cx,e.clientY-scopePointer.cy)<=scopePointer.radius) {
-        scopePointer.firing=true;
+    // Preserve direct slides to Fire. Dragging Aim in other directions
+    // steers immediately and cannot accidentally fire or toggle on release.
+    const s=scopePointer;
+    if (s?.id===e.pointerId && !s.firing && !s.tracking) {
+      if (!firePointer && Math.hypot(e.clientX-s.cx,e.clientY-s.cy)<=s.radius) {
+        s.firing=true;
         startFire({id:e.pointerId,x:e.clientX,y:e.clientY,touch:true});
+        return;
       }
-      return;
+      const dx=e.clientX-s.x,dy=e.clientY-s.y,length=Math.hypot(dx,dy);
+      if (length<4) return;
+      // Keep the sight still if this swipe points into the trigger.
+      const tx=s.cx-s.x,ty=s.cy-s.y;
+      if (!firePointer && dx*tx+dy*ty>0 && Math.abs(dx*ty-dy*tx)<=s.radius*length) return;
+      s.tracking=true;
+      fireButton.classList.remove('slideTarget');
     }
     // A separate looking finger keeps control while Fire is pressed.
     // Track both positions so releasing either never jumps the aim.
-    const point=drag?.id===e.pointerId ? drag : firePointer?.id===e.pointerId ? firePointer : null;
+    const look=drag || (s?.tracking?s:null);
+    const point=drag?.id===e.pointerId ? drag : firePointer?.id===e.pointerId ? firePointer :
+      s?.tracking && s.id===e.pointerId ? s : null;
     if (point && !document.pointerLockElement) {
-      if (!drag || point===drag) {
+      if (!look || point===look) {
         const dx=e.clientX-point.x,dy=e.clientY-point.y;
         const speed=point.touch?3/Math.min(innerWidth,innerHeight):.004;
         aim(dx*speed,dy*speed);
@@ -452,22 +474,30 @@ function createPlay(send,leave,sound,stats) {
     if (!active || menu || roaming || touch || game.classList.contains('picking') ||
         e.target.closest('button,#table,#pad')) return;
     if (e.button===2) scope=true;
-    if (e.button===0 && (e.buttons&~1)) {trigger=tap=true;lock();}
+    if (e.button===0 && (e.buttons&1) && (e.buttons&~1)) {startFire();lock();}
     if (e.button===1 && (e.buttons&~4)) {e.preventDefault();action('pingMark');}
   });
   addEventListener('mouseup',e=>{
-    if (e.button===2) scope=false;
+    if (e.button===2) {scope=false;if (drag?.scope) drag=null;}
     if (e.button===0 && !touch) trigger=false;
   });
   for(const name of ['pointerup','pointercancel','lostpointercapture']) game.addEventListener(name,e=>{
     if(name==='lostpointercapture' && e.pointerType==='mouse')return;
     if (pickPointer===e.pointerId) {clearTimeout(pickTimer);pickPointer=null;}
     const released=name==='pointerup';
+    if (!released && e.pointerType==='mouse') {
+      if (firstPress?.mouse) firstPress=null;
+      scope=trigger=false;
+    }
     if (jumpPointer===e.pointerId) {if(!released)jump=false;jumpPointer=null;}
     if (stick===e.pointerId) {stick=padRect=null;moveX=moveZ=0;sprinting=false;padDirty=true;}
-    if (drag?.id===e.pointerId) drag=null;
+    if (drag?.id===e.pointerId) {
+      if (drag.scope) scope=false;
+      drag=null;
+    }
     if (scopePointer?.id===e.pointerId) {
-      if (released && !scopePointer.firing && document.elementFromPoint(e.clientX,e.clientY)?.closest('button')===aimButton)
+      if (released && !scopePointer.firing && !scopePointer.tracking &&
+          document.elementFromPoint(e.clientX,e.clientY)?.closest('button')===aimButton)
         aimLock=!aimLock;
       scopePointer=null;
       aimButton.setAttribute('aria-pressed',String(aimLock));
@@ -481,6 +511,7 @@ function createPlay(send,leave,sound,stats) {
       padDirty=true;
     }
   });
+  function aiming() {return scope || aimLock || !!scopePointer;}
   function input() {
     const held=key=>+keys.has(key);
     const forward=clamp(held('KeyW')+held('ArrowUp')-held('KeyS')-held('ArrowDown')+moveZ,-1,1);
@@ -490,7 +521,7 @@ function createPlay(send,leave,sound,stats) {
     firstPress=jumpPointer=null;
     const command={forward,right,yaw:press?.yaw??yaw,pitch:clamp((press?.pitch??pitch)+lookKick,-1.31,1.31),weapon:press?.weapon??slot,
       sprint:!!(held('ShiftLeft')||held('ShiftRight')||sprinting),
-      third,duck:!!(duckLock||held('KeyC')),aim:press?.aim??(scope||aimLock||!!scopePointer),fire:!menu && (trigger||tap||!!press||!!held('KeyF')),
+      third,duck:!!(duckLock||held('KeyC')),aim:press?.aim??aiming(),fire:!menu && (trigger||tap||!!press||!!held('KeyF')),
       reload,jump};
     tap=reload=jump=false;
     return command;
@@ -978,7 +1009,7 @@ function createPlay(send,leave,sound,stats) {
       }
     }
   }
-  let selectedGun,hitVisible=true,hurtVisible=true,crossScale,crossAlpha,lensAlpha,glass;
+  let selectedGun,hitVisible=true,hurtVisible=true,crossScale,crossAlpha,lensAlpha,lensSize,glass;
   const number=$('damage'),wedge=$('wedge'),cross=$('cross'),etch=$('scopeMask');
   function hud(now,me,players,optic) {
     if (roaming) {
@@ -1056,8 +1087,13 @@ function createPlay(send,leave,sound,stats) {
     const lens=me.weapon===3 && optic ? clamp((optic.amount-.71)/.29,0,1) : 0;
     game.classList.toggle('scoping',lens>0 && !counting);
     if(lensAlpha!==lens)etch.style.opacity=lensAlpha=lens;
-    if(lens)etch.firstElementChild.style.width=etch.firstElementChild.style.height=
-      Math.max(0,optic.radius-Math.hypot(optic.x,optic.y))*200+'vmin';
+    if(lens) {
+      const size=Math.max(0,optic.radius-Math.hypot(optic.x,optic.y))*200;
+      if (size!==lensSize) {
+        lensSize=size;
+        etch.firstElementChild.style.width=etch.firstElementChild.style.height=size+'vmin';
+      }
+    }
     const through=!!optic && optic.amount>.49,alpha=auth.respawn?0:1;
     if(glass!==through) {
       glass=through;
@@ -1088,6 +1124,19 @@ function createPlay(send,leave,sound,stats) {
     }
     const alpha=acc/stepMs;
     const {me,players}=model.sample(now,dt,alpha,yaw,clamp(pitch+lookKick*recovery**alpha,-1.31,1.31));
+    if (!roaming && latest.phase==='play' && !me.away && !me.respawn) {
+      // Movement interpolates the previous tick. Instead align the player's
+      // sight with the latest input, even on displays faster than 60 Hz.
+      // Sample just a fraction of the next pose without advancing the gun
+      // clock, consuming inputs or changing the shot's actual accuracy.
+      const current=model.mine,aim=aiming();
+      me.ads=current.ads;
+      if (alpha>0 && (aim && !current.reload && current.equip<=1 ? me.ads<1 : me.ads>0)) {
+        const next={...current};
+        ArenaGame.stepWeapon(next,{aim});
+        me.ads=mix(me.ads,next.ads,alpha);
+      }
+    }
     if (roaming) {
       const near=residents.update(me,dt,chat.speaker);
       chat.update(menu || game.inert || document.hidden ? null : near,me);
@@ -1099,8 +1148,10 @@ function createPlay(send,leave,sound,stats) {
     const bob=step ? Math.sin(Math.PI*(step.total-.5))*step.weight : 0;
     lastBob=mix(lastBob,bob,1-Math.exp(-dt/55));
     const magnification=roaming?1:WEAPONS[me.weapon].zoom;
+    // The weapon pose already transitions over several ticks. A second
+    // smoothing pass made iron sights and sensitivity trail the weapon.
     zoom=roaming || ArenaGear.designs[me.weapon].glass || me.equip || me.respawn ? 1 :
-      mix(zoom,1+me.ads*(magnification-1),1-Math.exp(-dt/48));
+      1+me.ads*(magnification-1);
     const cam=roaming?ArenaRoam.camera(walker,world,me,third):camera(walker,world,me,third,me.ads);
     if (roaming && third) {
       // Pull in immediately to avoid clipping, ease back out when clear.

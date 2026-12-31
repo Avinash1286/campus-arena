@@ -97,12 +97,28 @@ test('moving thumbs can scope, track, fire, switch and use team controls indepen
   await page.locator('#game[data-phase=play]').waitFor();
 
   const pad=await down('#pad',-28);
+  const turned=(a,b)=>Math.sin(a.yaw-b.yaw)>.04;
+  // Hold Aim and track with the same thumb while moving. Crossing Fire
+  // after steering must not fire, or toggle the sight on release over Aim.
+  const trackingStart=inputs.length,thumb=await down('#aim');
+  await page.waitForFunction(()=>+document.querySelector('#scopeMask').style.opacity>.95);
+  const startHeading=await next(m=>m.forward>.8 && m.aim);
+  await move(thumb,-48);
+  const leftHeading=await next(m=>m.forward>.8 && m.aim && turned(startHeading,m));
+  const trigger=await page.locator('#fire').boundingBox();
+  const across=trigger.x+trigger.width/2-thumb.x,downBy=trigger.y+trigger.height/2-thumb.y;
+  await move(thumb,across,downBy);
+  await next(m=>m.aim && turned(m,leftHeading));
+  await move(thumb,48-across,-downBy);
+  await up(thumb);
+  await next(m=>m.forward>.8 && !m.aim);
+  assert.equal(await page.getAttribute('#aim','aria-pressed'),'false');
+  assert.ok(inputs.slice(trackingStart).every(m=>!m.fire));
   await tap('#aim');
   assert.equal(await page.getAttribute('#aim','aria-pressed'),'true');
   await page.waitForFunction(()=>+document.querySelector('#scopeMask').style.opacity>.95);
   const initial=await next(m=>m.forward>.8 && m.aim);
   const look=await down({x:312,y:176}),fire=await down('#fire');
-  const turned=(a,b)=>Math.sin(a.yaw-b.yaw)>.04;
   await move(look,50);
   const following=await next(m=>m.forward>.8 && m.aim && turned(m,initial));
   await up(fire);
