@@ -26,6 +26,8 @@
   <script defer src="simulation.js"></script>
   <script defer src="predict.js"></script>
   <script defer src="roam.js"></script>
+  <script defer src="locals.js"></script>
+  <script defer src="conversation.js"></script>
   <script defer src="sound.js"></script>
   <script defer src="lighting.js"></script>
   <script defer src="renderer.js"></script>
@@ -139,7 +141,7 @@
           </button>
           <button type="button" id="roam" aria-labelledby="roamLabel" aria-describedby="roamHint" title="Explore the campus in third person">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="m16 8-2.5 5.5L8 16l2.5-5.5Z"/></svg>
-            <span><b id="roamLabel" aria-live="polite">Free roam</b><small id="roamHint">Explore peacefully</small></span>
+            <span><b id="roamLabel" aria-live="polite">Free roam</b><small id="roamHint">Meet campus locals</small></span>
           </button>
         </div>
         <p role="alert" class="hint" id="error" hidden></p>
@@ -226,7 +228,9 @@
   <dialog id="guide">
     <div class="guideHead"><h2>Controls</h2><button class="icon" id="guideClose" aria-label="Close controls">×</button></div>
     <div class="roamHelp">
-      <p>Explore the campus at your own pace. Switch cameras at any time.</p>
+      <p>Walk up to a local and listen for a greeting. Press <b>Tab</b> or tap <b>Talk</b> to speak once. Press again to cancel. Press <b>Enter</b> or tap <b>Type</b> for a written question.</p>
+      <p>Look for Krishna by Automation, Rohan on the court and Maya at the canteen. Follow the colored dots on your radar to meet the others.</p>
+      <p>Your browser may send audio to its speech recognition service. The game sends your message and recent conversation to Cerebras for a reply. Amazon Polly voices that reply. Avoid sharing personal information.</p>
       <div class="touchHelp">
         <p>Use the left pad to walk. Push to the edge to sprint. Drag on the right to look around.</p>
         <p>Tap the up arrow to jump or the down arrow to crouch. Crouch while sprinting to slide. Tap 3P or 1P to switch cameras.</p>
@@ -300,6 +304,19 @@
     <div id="wedge"></div>
     <div id="banner" role="status"></div>
     <div id="hint"></div>
+    <section id="localChat" aria-label="Nearby conversation" hidden>
+      <div class="localHead"><b id="localName"></b><span id="localStatus" role="status"></span></div>
+      <div id="localLine" aria-live="polite"></div>
+      <div id="localActions">
+        <button id="localTalk" type="button"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v4"/></svg><span>Talk</span><kbd>Tab</kbd></button>
+        <button id="localType" type="button">Type <kbd>Enter</kbd></button>
+      </div>
+      <div id="localEntry" hidden>
+        <input id="localText" maxlength="240" autocomplete="off" enterkeyhint="send" placeholder="Ask a question…" aria-label="Your message">
+        <button type="button" id="localSend">Send</button>
+        <button type="button" id="localCancel" aria-label="Cancel typing">×</button>
+      </div>
+    </section>
     <div id="shield"><small>Shield</small><b id="hp">100</b><progress id="bar" max="100" value="100"></progress></div>
     <div id="guns" aria-label="Weapons"></div>
     <button id="ammo" aria-label="Reload" aria-describedby="charge mag maxMag"><small id="charge">Kestrel</small><b id="mag">24</b><span id="maxMag"> / 24</span></button>

@@ -39,6 +39,28 @@ bash deploy/aws/configure.sh staging https://campus-arena-lovat.vercel.app "$INS
 4. At the current cap, check 30 full rooms, reconnects at capacity and rejection of room 31. Check all six modes and rematches. Save test results before deleting the QA bucket contents and stack. Remove the staging parameter after promotion.
 5. After the checks pass, run the same configuration command with `public` and `30`. Publish only the checked static package to the existing Vercel project. Verify the live invite link with two independent browsers, confirm both can play, and check Walk and Passport.
 
+## Optional Free roam voice
+
+The default game release needs no AI permissions. The optional `arena-voice` unit has its own loopback listener at `127.0.0.1:3002`, separate from the game on port 3001. The browser uses the existing CloudFront `/ws` URL with the exact WebSocket subprotocol `arena-roam-v1`. Caddy applies the same origin secret and staging check before selecting the voice service. Both services must check the canonical browser origin. No extra public port, distribution, or browser credentials are needed.
+
+1. Review a change set for the existing Mumbai game stack with `EnableVoice=true`. Preserve the other stack parameters. Check that the only additional IAM action is `polly:SynthesizeSpeech` restricted to Mumbai and that the instance is unchanged. QA stacks receive no voice permissions.
+2. Run `npm run build:voice` and `python deploy/aws/package.py --voice-only`. Upload only `build/release/voice.tar.gz` to the private release prefix. Verify its printed SHA-256 on the host, then unpack it into its own empty directory. Keep a copy of the previous voice package and proxy configuration outside the release bucket for rollback.
+3. Provision the Cerebras key separately as described below. From the release directory run `bash deploy/aws/configure.sh voice https://campus-arena-lovat.vercel.app` as root via Systems Manager. The origin must match the game configuration. This installs the bundle at `/opt/arena-voice/roam.cjs`, starts the sidecar and validates the new Caddy configuration. The script leaves gameplay and the running proxy untouched.
+4. On first installation or a proxy configuration change, check that there are no active rooms or reserved seats before running `systemctl restart arena-proxy`. The Caddy admin endpoint is disabled. A proxy restart closes open sockets. Subsequent bundle-only updates need no proxy restart. If you drained the game with SIGUSR2, remember that it stays in maintenance until restarted.
+5. Test both an ordinary game connection and a voice connection on the canonical site. Check that a foreign origin is refused. Verify that Free roam still works when voice is offline. Stop new paid requests with `systemctl disable --now arena-voice`. To retire voice, revoke the Cerebras key and update the game stack with `EnableVoice=false`.
+
+### Cerebras key
+
+Cerebras Inkling 2 Small handles dialogue. Amazon Polly synthesizes the reply. Send only the fields needed for the interaction. Keep the API key on the game host. The browser, Vercel, Caddy and multiplayer process need no Cerebras credentials.
+
+Use a secure secret delivery channel to install `/etc/campus-arena/cerebras.env` as a regular file owned by `root:root` with mode `0600`. It must contain one line beginning with `CEREBRAS_API_KEY=` followed by the unquoted key. Never paste the value into a shell command, Systems Manager command text or logs. Keep local `.env` files out of Git, build artifacts and uploads.
+
+Only systemd for `arena-voice` loads this file. The installer validates its ownership, mode and format before replacing the running service and leaves the file untouched. The separate `voice.env` is regenerated with the public origin. For rotation, securely replace `cerebras.env` atomically, restart only `arena-voice`, verify a response, then revoke the previous key. Do not print the process environment for diagnostics.
+
+The default installation strips caller-supplied `X-Arena-Client` and forwards no client identifier. Keep this default unless you have verified that CloudFront **overwrites** a forged `CloudFront-Viewer-Address` on WebSocket upgrades for this distribution. Only then add `--viewer-address` to the voice configuration command on every update. That maps the [CloudFront-provided address and port](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/adding-cloudfront-headers.html) to `X-Arena-Client`. Discard the source port for rate limiting. Never use the viewer's `X-Forwarded-For` as identity.
+
+The voice service uses the EC2 instance role through IMDSv2. Its permissions are shared with other host processes that can reach instance metadata. Keep the original game unit restricted to loopback and the proxy blocked from metadata. The voice unit sets `VOICE_DAILY_LIMIT=300` and keeps its local counter in `/var/lib/arena-voice` across service restarts. Preserve this directory during upgrades and rollbacks. Replacing the host resets local state. Treat the limit as a bound on requests on this host, not an account-wide spending cap.
+
 ## Operations
 
 - Read `journalctl -u arena -o cat` via Systems Manager. Every 30 seconds the service reports active rooms, connected players, reserved seats, CPU as a percent of one core, p95 tick work and event-loop delay. For a healthy endpoint, `GET /healthz` through CloudFront returns `ok`. A regular HTTPS request cannot exercise the WebSocket protocol.

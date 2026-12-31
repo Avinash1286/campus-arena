@@ -212,7 +212,9 @@ test('Free roam is local and unarmed, with a camera preference independent of ma
   await p.keyboard.down('w');
   await p.waitForFunction(prev=>document.querySelector('#radar').toDataURL()!==prev,before);
   await p.keyboard.up('w');
-  for (const key of ['f','r','q','t','z','3','Tab']) await p.keyboard.press(key);
+  // Tab now starts microphone input near a local. The isolated voice
+  // browser tests cover it without asking for a real device.
+  for (const key of ['f','r','q','t','z','3']) await p.keyboard.press(key);
   assert.deepEqual(await visible(),[]);
   await p.keyboard.press('v');
   assert.equal(await value(p,'view'),'1P');

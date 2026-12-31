@@ -375,8 +375,42 @@ progress::-webkit-progress-value { background:var(--lime) }
 
 /* Free roam shares the campus and player controls, with only navigation on screen. */
 .roaming #game { cursor:grab }
+#localChat {
+  position:absolute; left:50%; bottom:var(--bottom); transform:translateX(-50%);
+  width:min(440px,65vw); padding:12px 16px; border:1px solid #ffffff40;
+  border-left:4px solid var(--person); border-radius:12px; color:#f7f9fb;
+  background:linear-gradient(120deg,#0b1b24f7,#09161def); box-shadow:0 5px 28px #00101a55;
+  font:500 15px/1.35 system-ui,sans-serif; text-align:left; cursor:default;
+}
+#localChat .localHead,#localActions,#localEntry,#localChat button { display:flex; align-items:center; gap:8px }
+#localChat .localHead { justify-content:space-between }
+#localChat b { color:var(--person); font-size:17px; font-weight:800 }
+#localStatus { font-size:12px; color:#d4e2eb; text-align:right }
+#localLine:not(:empty) { margin:5px 0 2px; max-height:24svh; overflow:auto; overflow-wrap:anywhere; touch-action:pan-y; pointer-events:auto }
+#localActions,#localEntry { margin-top:9px }
+#game #localChat button { border:1px solid #ffffff44; border-radius:7px; min-height:36px; padding:6px 12px;
+  font:700 14px system-ui,sans-serif; color:white; background:#ffffff12; flex:1; justify-content:center; cursor:pointer }
+#game #localChat button:is(#localTalk,#localSend) { background:var(--person); color:#061219; border-color:transparent }
+#game #localChat.listening #localTalk { background:#ff8a77 }
+#game #localChat button:hover { filter:brightness(1.14) }
+#localChat kbd { border:1px solid currentColor; border-radius:4px; color:inherit; background:none; font-size:11px; padding:1px 5px; opacity:.85 }
+#game #localText { min-width:0; width:100%; border-radius:6px; background:#fff; color:#10222c; font:16px system-ui;
+  padding:7px 8px; pointer-events:auto; user-select:text; -webkit-user-select:text; touch-action:auto }
+#game #localChat #localCancel { font-size:21px; padding:0; min-width:36px }
+#game #localChat [hidden],#game #localChat[hidden],body:not(.roaming) #localChat { display:none }
+@media (pointer:coarse),(max-width:700px) {
+  #localChat { width:min(405px,100vw - var(--edge) - var(--rim) - 300px); min-width:190px;
+    left:calc(50% - 13px); padding:7px 9px; font-size:13px; bottom:var(--bottom) }
+  #localChat b { font-size:14px }
+  #localStatus { font-size:11px; line-height:1.1 }
+  #localChat kbd { display:none }
+  #localActions,#localEntry { margin-top:5px }
+  #game #localChat button { min-height:44px; padding:4px 8px }
+  #game #localChat #localCancel { min-width:44px }
+  #localChat:has(#localEntry:not([hidden])) { left:50%; width:min(520px,95vw); bottom:38% }
+}
 .roaming #game:active { cursor:grabbing }
-.roaming #game > :is(#markers,#wash,#scopeMask,#ping,#toss,#net,#duelScore,#objective,#feed,#cross,#wedge,
+.roaming #game > :is(#wash,#scopeMask,#ping,#toss,#net,#duelScore,#objective,#feed,#cross,#wedge,
   #banner,#shield,#guns,#ammo,#fire,#aim,#nextGun,#table) { display:none }
 .roaming #game:has(#objective[hidden]) #compass { top:var(--top) }
 .roaming #game #hint { top:calc(var(--top) + 40px); bottom:auto; left:50%; width:max-content;

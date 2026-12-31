@@ -74,8 +74,8 @@ function packageFiles(endpoint, project = root) {
   files.set('index.html', html.replace(/^[ \t]+\n/gm, ''));
   for (const name of [
     'arena.webmanifest', 'favicon.svg', 'THIRD_PARTY_NOTICES.txt', 'models.js', 'world.json',
-    'campus.bin', 'canopy.bin', 'daylight.bin', 'lite.bin', 'raster.wasm', 'cues.json', 'soundbank.mp3',
-    'overview.webp', 'ground.webp', 'ridge.webp', 'roam.webp', 'players.webp', 'gear.webp', 'loadout.webp', 'battle.webp',
+    'campus.bin', 'canopy.bin', 'daylight.bin', 'lite.bin', 'raster.wasm', 'cues.json', 'soundbank.mp3', 'greetings.json',
+    'overview.webp', 'ground.webp', 'ridge.webp', 'roam.webp', 'locals.webp', 'players.webp', 'gear.webp', 'loadout.webp', 'battle.webp',
     ...['plaster','concrete','brick','tarmac','grass','slate','stone'].map(k => 'materials/' + k + '.jpg')
   ]) files.set(name, arena(name));
 

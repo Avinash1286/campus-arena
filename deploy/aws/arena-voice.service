@@ -1,0 +1,39 @@
+[Unit]
+Description=Campus Arena optional Free roam voice
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+DynamicUser=true
+StateDirectory=arena-voice
+StateDirectoryMode=0700
+UMask=0077
+WorkingDirectory=/opt/arena-voice
+# DynamicUser has no passwd home. Give the AWS SDK a read-only location
+# for its optional shared configuration lookup before it uses IMDSv2.
+Environment=HOME=/opt/arena-voice
+Environment=NODE_ENV=production HOST=127.0.0.1 PORT=3002
+Environment=AWS_REGION=ap-south-1 AWS_MAX_ATTEMPTS=1 AWS_EC2_METADATA_V1_DISABLED=true
+Environment=VOICE_DAILY_LIMIT=300 VOICE_STATE_DIR=/var/lib/arena-voice
+EnvironmentFile=/etc/campus-arena/voice.env
+EnvironmentFile=/etc/campus-arena/cerebras.env
+LimitCORE=0
+ExecStart=/opt/node/bin/node /opt/arena-voice/roam.cjs
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+MemoryMax=256M
+CPUQuota=50%
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

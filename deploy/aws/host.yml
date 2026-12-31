@@ -15,11 +15,20 @@ Parameters:
     Type: String
     Default: game
     AllowedValues: [game, qa]
+  EnableVoice:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['false', 'true']
+    Description: Allow the Mumbai game host to synthesize Free roam speech through Amazon Polly
   CloudFrontPrefixList:
     Type: String
     AllowedPattern: 'pl-[0-9a-f]+'
 Conditions:
   Game: !Equals [!Ref Purpose, game]
+  Voice: !And
+    - !Condition Game
+    - !Equals [!Ref EnableVoice, 'true']
+    - !Equals [!Ref 'AWS::Region', ap-south-1]
 Resources:
   ArtifactBucket:
     Type: AWS::S3::Bucket
@@ -71,6 +80,22 @@ Resources:
                 Resource:
                   - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/campus-arena/staging'
                   - !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/campus-arena/${Purpose}/origin'
+  VoicePolicy:
+    Type: AWS::IAM::Policy
+    Condition: Voice
+    Properties:
+      PolicyName: ArenaVoice
+      Roles: [!Ref HostRole]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: MumbaiSpeech
+            Effect: Allow
+            Action: polly:SynthesizeSpeech
+            Resource: '*'
+            Condition:
+              StringEquals:
+                aws:RequestedRegion: ap-south-1
   InstanceProfile:
     Type: AWS::IAM::InstanceProfile
     Properties:

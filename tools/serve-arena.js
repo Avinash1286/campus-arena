@@ -128,6 +128,12 @@ function start(options, {env = process.env, origin = env.PUBLIC_ORIGIN} = {}) {
   const world = JSON.parse(fs.readFileSync(path.join(base, 'world.json'), 'utf8'));
   const server = createServer(undefined, game);
   const lan = options.host === '0.0.0.0';
+  // Local voice is an explicit opt-in. The deployed game host uses a
+  // separate process so multiplayer has no access to AWS credentials.
+  if (!lan && !game.gameOnly && env.ARENA_VOICE==='1' && ['localhost','127.0.0.1','::1'].includes(options.host)) {
+    require('../server/voice').attachVoice(server,{respond:require('../server/converse').respond});
+    server.voiceEnabled=true;
+  }
   const sockets = attachMultiplayer(server, world, {...game, lan});
   if (game.gameOnly) monitor(server, sockets);
   server.listen(options, () => {
@@ -141,6 +147,11 @@ function start(options, {env = process.env, origin = env.PUBLIC_ORIGIN} = {}) {
 
 if (require.main === module) {
   const args = process.argv.slice(2);
+  if (args[0] === '--voice') {
+    args.shift();
+    if (!process.env.CEREBRAS_API_KEY?.trim()) throw Error('Set CEREBRAS_API_KEY in .env for Free roam dialogue.');
+    process.env.ARENA_VOICE='1';
+  }
   const lan = args[0] === '--lan';
   const options = listenOptions(lan ? args.slice(1) : args, process.env);
   if (lan) options.host = '0.0.0.0';

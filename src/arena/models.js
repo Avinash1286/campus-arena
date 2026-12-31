@@ -435,7 +435,7 @@ const ArenaPeople=(()=>{
     [.114,.547,.634,-.649],[.201,.545,.601,-.654],[.355,.543,.591,-.659],
     [.495,.511,.565,-.618],[.634,.422,.512,-.512],[.71,.25,.323,-.323],[.752,.017,.03,-.03]
   ];
-  function sculpt(g,distant) {
+  function sculpt(g,distant,visitor=false) {
     // Spend the extra rows in the centre of the face. Lips, nostrils, the
     // bridge and eyelids share triangles with the cheek and jaw planes.
     const levels=distant
@@ -483,7 +483,7 @@ const ArenaPeople=(()=>{
         pigment=tint(pigment,shade,.96*nostril);
         // Philtrum, upper lip peaks, mouth crease, lower lip and chin hollow.
         const mouth=1-ramp(.087,.193,d);
-        const curve=(.005*bell(d,.035)-.008*bell(d-.157,.051))*bell(y+.41,.061);
+        const curve=(.005*bell(d,.035)+(visitor?.023:-.008)*bell(d-.157,.051))*bell(y+.41,.061);
         const upper=bell(y+.39+.006*bell(d,.033),.022),lower=bell(y+.437,.022);
         const seam=bell(y+.41,.006)*mouth;
         z+=.013*bell(d-.037,.026)*bell(y+.313,.055)
@@ -527,7 +527,7 @@ const ArenaPeople=(()=>{
       })));
       const ridge=distant?[.086,.113,.17,.223,.308,.376]:[.076,.092,.116,.153,.183,.217,.253,.288,.326,.357,.388];
       g.patch((distant?[-1,1]:[-1,-.5,.48,1]).map(v=>reverse(ridge).map(d=>{
-        const crown=.073+.022*bell(d-.253,.112)-.016*bell(d-.093,.065);
+        const crown=(visitor?.106:.073)+.022*bell(d-.253,.112)-(visitor?0:.016)*bell(d-.093,.065);
         const radius=.003+.022*ramp(.074,.106,d)*ramp(.391,.234,d);
         const y=crown+radius*v;
         return [s*d,y,depth(d,y)+(distant?.014:.008),tint(brow,hair,.45*(1-v))];
@@ -721,26 +721,96 @@ const ArenaPeople=(()=>{
   const leatherTone=paint('493e34',5);
   // Empty hands hang thumb-forward, with the fingers curling towards the
   // thigh. The wrist is the origin of each glove, not a point on a grip.
-  function relaxedHands() {
-    const g=mesh(),{loft,use,box}=g;
+  function relaxedHands(g=mesh(),bare=false) {
+    const {loft,use,box}=g;
     for (const s of side) {
-      use(s<0?0:1);
+      use((bare?13:0)+(s<0?0:1));
       loft(ZERO,[[-.586,.025,.253],[-.516,.137,.299],[-.392,.17,.308],
-        [-.212,.179,.277],[-.062,.195,.235],[.086,.193,.208]],strapColor,12);
-      box([s*.157,-.298,-.029],.066,.226,.36,plate,.028);
+        [-.212,.179,.277],[-.062,.195,.235],[.086,.193,.208]],bare?skin:strapColor,12);
+      if(!bare)box([s*.157,-.298,-.029],.066,.226,.36,plate,.028);
       for(let j=0;j<4;j++) {
         const z=.207-.139*j,h=[.469,.516,.478,.369][j],r=.078-.003*j;
         const curl=-s*(.128+.024*j);
         loft([0,-.468,z],[[-h,.014,.015,curl],[-h+.052,.069,r*.86,curl*.88],
-          [-h*.58,.075,r*.93,curl*.32],[-h*.24,.085,r,curl*.06],[.046,.082,r]],cloth,8);
+          [-h*.58,.075,r*.93,curl*.32],[-h*.24,.085,r,curl*.06],[.046,.082,r]],bare?skin:cloth,8);
       }
       loft(ZERO,[[-.622,.018,.022,-s*.161,.308],[-.565,.074,.082,-s*.166,.298],
         [-.407,.101,.115,-s*.157,.254],[-.253,.114,.139,-s*.113,.181],
-        [-.127,.058,.087,-s*.072,.124]],leatherTone,9);
+        [-.127,.058,.087,-s*.072,.124]],bare?skin:leatherTone,9);
     }
     return g;
   }
-  return {human,hands,relaxedHands};
+  // Free-roam visitors share the walking skeleton. Include bare hands on
+  // bones 13 and 14 so a whole visitor takes just one indexed draw.
+  function student(ponytail) {
+    const g=mesh(),{loft,use,strap,box,ball}=g;
+    const denim=paint('35455c'),sole=paint('e3decf'),trim=paint('c5ced7',4);
+    use(0);
+    loft(ZERO,[[-.68,.52,.38],[-.42,.97,.59],[-.15,1.04,.65],[.52,.87,.535]],denim,16);
+    use(1);
+    loft(ZERO,[[.024,1.08,.687],[.37,1.07,.69],[.5,1.12,.716],[1.47,1.08,.676],
+      [2.5,1.244,.742],[2.93,1.34,.706],[3.16,1.18,.587],[3.35,.536,.443]],jersey,18);
+    loft(ZERO,[[-.102,1.089,.719],[.012,1.114,.732],[.31,1.115,.715]],trim,18);
+    loft(ZERO,[[3.297,.38,.36],[3.64,.35,.362,0,.09],[4.1,.416,.414,0,.113]],skin,14);
+    loft(ZERO,[[3.13,.866,.564],[3.36,.922,.641],[3.505,.694,.539],[3.517,.39,.371]],trim,18);
+    box([0,1.16,.674],1.036,.652,.064,trim,.024);
+    for(const s of side) {
+      strap([s*.19,3.367,.623],[s*.217,2.72,.768],.036,.037,sole);
+      strap([s*.217,2.72,.768],[s*.147,2.32-.095*s,.743],.036,.037,sole);
+      ball([s*.147,2.32-.095*s,.743],.06,.115,.06,seam,8);
+    }
+    // A canvas backpack with a separate front pocket and two shoulder straps.
+    loft([0,0,-.86],[[.434,.47,.178],[.6,1.011,.427],[2.628,1.017,.464],
+      [2.995,.815,.414],[3.136,.18,.118]],jacket,14);
+    box([0,1.252,-1.273],1.664,1.156,.325,light,.158);
+    box([0,1.628,-1.445],1.452,.059,.039,seam,.015);
+    box([0,2.46,-1.334],.526,.271,.04,trim,.016);
+    use(2);
+    sculpt(g,false,true);
+    loft([0,0,-.097],[[-.465,.356,.298,0,-.266],[-.302,.493,.417,0,-.21],
+      [.069,.586,.465,0,-.193],[.307,.605,.755],[.586,.575,.736],
+      [.791,.368,.524],[.879,.016]],hair,32,undefined,([x,y,z],a,k)=>
+      [x,y+(k===3?(ponytail?.068:.023)*Math.cos(3*a)-.052*Math.sin(a):0),z]);
+    if(ponytail) {
+      ball([0,.047,-.765],.59,.552,.537,hair);
+      loft([0,0,-.885],[[-1.38,.043,.054],[-.978,.265,.215],[-.52,.32,.271],
+        [-.158,.224,.19],[.087,.197,.257]],hair,14,[0,-.251]);
+      loft([0,0,-.886],[[-.159,.243,.247],[-.066,.23,.247]],jersey,12);
+    } else {
+      ball([.098,.577,.388],.973,.541,.628,hair,16,[0,-.253,-.32]);
+    }
+    for(const s of side) {
+      use(2);
+      ball([s*.543,-.086,.01],.173,.33,.194,skin,10);
+      ball([s*.537,.054,.136],.109,.386,.248,hair,10);
+      use(1);
+      strap([s*.79,3.355,.36],[s*.69,2.917,.653],.283,.111,strapColor);
+      strap([s*.69,2.917,.653],[s*.738,1.578,.639],.253,.109,strapColor);
+      strap([s*.79,3.355,.36],[s*.816,2.815,-.778],.282,.12,strapColor);
+      strap([s*.738,1.578,.639],[s*1.07,.891,-.067],.242,.109,strapColor);
+      use(s<0?3:5);
+      loft(ZERO,[[-2.04,.33,.338],[-1.31,.39,.408],[-.45,.458,.492],
+        [.048,.41,.466],[.236,.288,.293],[.32,.055,.061]],jersey,12);
+      use(s<0?4:6);
+      loft(ZERO,[[-1.596,.261,.24],[-1.29,.292,.287],[-.607,.387,.357],
+        [-.117,.37,.364],[.188,.206,.211]],jersey,12);
+      loft(ZERO,[[-1.694,.247,.26],[-1.483,.281,.273]],trim,12);
+      const k=s<0?7:10;
+      use(k);
+      loft(ZERO,[[-2.71,.398,.399],[-2.19,.446,.459],[-.658,.564,.606],
+        [-.224,.583,.624],[.237,.499,.534]],denim,12);
+      use(k+1);
+      loft(ZERO,[[-2.297,.347,.372],[-1.519,.376,.426],[-.88,.416,.49,0,-.08],
+        [-.18,.436,.439],[.203,.414,.42]],denim,12);
+      use(k+2);
+      loft(ZERO,[[-.591,.411,.81,0,.297],[-.427,.466,.87,0,.306]],sole,14);
+      loft(ZERO,[[-.428,.466,.87,0,.306],[-.27,.453,.786,0,.245],
+        [-.014,.391,.531,0,.128],[.299,.372,.388]],cloth,14);
+      for(let k=0;k<3;k++)box([0,.101-.097*k,.396+.143*k],.446,.047,.08,sole,.012,[0,-.524]);
+    }
+    return relaxedHands(g,true);
+  }
+  return {human,hands,relaxedHands,student,tiedHair:new Set(['maya','nisha','tara'])};
 })();
 
 // First- and third-person rigs use the same action and magazine displacement.
@@ -939,24 +1009,25 @@ const ArenaPose=(()=>{
     // both boots have settled so a mid-air direction change can't swap it.
     if(p.grounded && s.air<.02)s.lead=Math.floor((s.total||0)+.5)%2?1:-1;
     pivotFeet(s,p.yaw||0,dt,p.grounded && travel<.6 && !p.slide);
+    if(p.npc)s.speaking=(s.speaking||0)+(Number(!!p.talking)-(s.speaking||0))*(1-Math.exp(-dt/137));
   }
-  function freeArms(bones,travel,walk,run,crouch,slide,flight,breath,sideStep,jumpLead) {
+  function freeArms(bones,travel,walk,run,crouch,slide,flight,breath,sideStep,jumpLead,gesture) {
     const hands=[];
     for (const s of [-1,1]) {
       // Swing opposite the planted leg. The forearm folds on the forward
       // stride and the elbows move out for balance during a jump or slide.
-      const swing=s*travel,lead=Math.max(0,swing);
+      const swing=s*travel,lead=Math.max(0,swing),lift=Math.max(0,s*gesture);
       const shoulder=point(bones[1],[1.284*s,2.965,.014]);
       const angle=-.146+breath-.062*walk-.195*run+swing*(.48+.42*run)
-        +.087*crouch+(.57*s-.394)*slide-(.39*s*jumpLead+.052)*flight;
+        +.087*crouch+(.57*s-.394)*slide-(.39*s*jumpLead+.052)*flight+.46*lift;
       const flex=.335+.139*walk+.706*run+swing*(.127+.196*run)
-        +.552*crouch+(.312*s-.135)*slide+.425*flight;
+        +.552*crouch+(.312*s-.135)*slide+.425*flight+1.31*lift;
       const spread=.229+.284*crouch+.076*slide+.34*flight+(.114+.294*crouch)*sideStep;
       const upper=pose(shoulder,0,angle,s*spread);
       const elbow=point(upper,[0,-1.91,0]);
-      const lower=pose(elbow,0,angle+flex,-s*(.024+lead*(.173+.269*run)-.183*flight-.093*sideStep-.072*crouch));
+      const lower=pose(elbow,-s*.34*lift,angle+flex,-s*(.024+lead*(.173+.269*run)-.183*flight-.093*sideStep-.072*crouch));
       bones.push(upper,lower);
-      hands.push(mul(lower,pose([0,-1.673,0],-.12*s,-.085,-.034*s)));
+      hands.push(mul(lower,pose([0,-1.673,0],s*(-.12+.76*lift),-.085,-.034*s)));
     }
     return {hands,gun:[]};
   }
@@ -979,6 +1050,10 @@ const ArenaPose=(()=>{
     const jumpLead=gait?.lead??-1,pivot=gait?.pivot;
     const walk=speed*(1-air)*(1-slide);
     const t=.017*Math.sin(.00267*fx.elapsed+i);
+    const visitor=roam && p.npc;
+    const speaking=visitor ? (gait?.speaking??Number(!!p.talking))*(1-walk)*(1-air) : 0;
+    const phrase=fx.elapsed*.0044+i*2.4;
+    const nod=visitor ? .026*Math.sin(phrase*.41)+.075*speaking*Math.sin(phrase*1.94) : 0;
     const angle=p.yaw,si=Math.sin(angle),co=Math.cos(angle);
     const ground=p.y-10+crouch*3.25;
     const root=frame([p.x,ground,p.z],[co,0,si],UP,[si,0,-co]);
@@ -1015,14 +1090,16 @@ const ArenaPose=(()=>{
       spine[12+k]=base[k];
     }
     const cheek=[.17*ads-.25*raise,-.14*ads-.16*raise,(-.24+.64*down)*ads];
-    const head=roam ? pose(target,0,p.pitch*.756-.03+t*.5) :
+    const head=roam ? pose(target,visitor ? .114*Math.sin(phrase*.57)*(1-speaking) : 0,
+      p.pitch*.756-.03+t*.5+nod) :
       pose(add(target,cheek),.084,p.pitch*(.756+(.2-.23*down)*ads)-.052,-.14*ads);
     const twist=pivot ? .36*(pivot.left+pivot.right) : 0;
     const hips=pose(base,(roam?0:-.146)+.197*travel+.186*lateral*walk+twist,.024,.056*support);
     const bones=[hips,spine,head];
     let rig;
     if (roam) {
-      rig=freeArms(bones,travel,walk,drift*walk,crouch,slide,air,t,Math.abs(lateral)*walk,jumpLead);
+      const gesture=speaking ? (i%2?1:-1)*speaking*(.74+.19*Math.sin(phrase)+.07*Math.sin(phrase*2.72)) : 0;
+      rig=freeArms(bones,travel,walk,drift*walk,crouch,slide,air,t,Math.abs(lateral)*walk,jumpLead,gesture);
     } else {
       const a=animate(p,fx,i);
       const pistol=p.weapon===4,scope=p.weapon===3;
@@ -1152,15 +1229,19 @@ const ArenaPose=(()=>{
 
 // Create the rigs in parallel with downloading the map. Transfer typed buffers
 // instead of copying triangle data or blocking the lobby during a cold start.
-function buildArenaMeshes(roam=false) {
+function buildArenaMeshes(roam=false,visitors=false) {
   function compact(m) {
     const Indices=m.vertices.length<65536*11?Uint16Array:Uint32Array;
     return {vertices:new Float32Array(m.vertices),indices:new Indices(m.indices)};
   }
   // An explorer needs one articulated body, its shadow LOD and two empty
   // hands. Skip building and transferring all weapon geometry in that mode.
-  if (roam) return [compact(ArenaPeople.human(false)),compact(ArenaPeople.human(true)),
-    compact(ArenaPeople.relaxedHands())];
+  if (roam) {
+    const meshes=[compact(ArenaPeople.human(false)),compact(ArenaPeople.human(true)),
+      compact(ArenaPeople.relaxedHands())];
+    if(visitors)for(const ponytail of [false,true])meshes.push(compact(ArenaPeople.student(ponytail)));
+    return meshes;
+  }
   const meshes=[compact(ArenaPeople.hands(true))];
   for (const distant of [false,true]) {
     meshes.push(compact(ArenaPeople.human(distant)),compact(ArenaPeople.hands(false,distant)));
@@ -1170,21 +1251,21 @@ function buildArenaMeshes(roam=false) {
   return meshes;
 }
 if(typeof WorkerGlobalScope!=='undefined' && self instanceof WorkerGlobalScope) {
-  const buffers=buildArenaMeshes(self.name==='explorer');
+  const buffers=buildArenaMeshes(self.name==='explorer',true);
   self.postMessage(buffers,buffers.flatMap(m=>[m.vertices.buffer,m.indices.buffer]));
 }
 
 async function prepareArenaMeshes(roam=false) {
   let task,timer;
   try {
-    task=new Worker('models.js?v=2',{name:roam?'explorer':'arena'});
+    task=new Worker('models.js?v=3',{name:roam?'explorer':'arena'});
     return await new Promise((resolve,reject)=>{
       task.onmessage=e=>resolve(e.data);
       task.onerror=reject;
       timer=setTimeout(reject,18000);
     });
   } catch {
-    return buildArenaMeshes(roam);
+    return buildArenaMeshes(roam,true);
   } finally {
     task?.terminate();clearTimeout(timer);
   }
@@ -1214,6 +1295,7 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
     layout(location=3) in float bone;
     uniform mat4 bones[24];
     uniform bool hand;
+    uniform float speech;
     uniform vec2 hideParts;
     uniform vec3 team,skin;
     out vec3 point,relative,local,norm,base;
@@ -1221,7 +1303,12 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
     flat out float face;
     void main() {
       mat4 m=bones[int(bone)];
-      point=(m*vec4(pos,1.)).xyz;
+      vec3 vertex=pos;
+      if(speech>0. && bone==2. && pigment.a==3.) {
+        // Lower the chin and lower lip while the upper jaw stays still.
+        vertex.y-=speech*(1.-smoothstep(-.48,-.389,pos.y))*smoothstep(.1,.44,pos.z);
+      }
+      point=(m*vec4(vertex,1.)).xyz;
       vec3 shape=normal;
       if (pigment.a==9.) {
         vec2 q=(pos.xy-vec2(0.,pigment.x))/pigment.y;
@@ -1332,9 +1419,12 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
       pixel=vec4(fog(film(c),length(relative),-v),1.);
     }`);
   setLighting(actor);
-  const exploring=meshes.length===3;
+  const exploring=meshes.length===3 || meshes.length===5;
   const effects=exploring?null:createEffects(gl,{program,resource,view});
   const buffers=meshes.map(upload);
+  const visitors=exploring?buffers.splice(3):[];
+  const {tiedHair}=ArenaPeople;
+  const visitorBody=(p,fx)=>fx.roam && p.npc && visitors[+tiedHair.has(p.id)];
   const sleeves=exploring?null:buffers.shift();
   const freeHands=buffers.pop();
   const pieces=2+ArenaGear.designs.length;
@@ -1361,10 +1451,16 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
     gl.uniform1i(actor.at('hand'),+hand);
   }
   const facialHair=[.225,.881,0,.437,0,.725,.032,.921];
-  function color(fx,i,protectedTicks=0) {
-    gl.uniform2f(actor.at('finish'),Math.min(1,protectedTicks/8),facialHair[i]);
-    gl.uniform3fv(actor.at('team'),hex(fx.colors[i].slice(1)));
-    gl.uniform3fv(actor.at('skin'),skin[i]);
+  function color(fx,i,p,protectedTicks=0) {
+    const profile=i%skin.length,visitor=fx.roam && p.npc;
+    if(visitors.length) {
+      const speaking=visitor ? (fx.steps[i]?.speaking??Number(!!p.talking)) : 0;
+      const speech=speaking ? speaking*(.041+.029*Math.sin(fx.elapsed*.028+i)+.012*Math.sin(fx.elapsed*.047)) : 0;
+      gl.uniform1f(actor.at('speech'),speech);
+    }
+    gl.uniform2f(actor.at('finish'),Math.min(1,protectedTicks/8),visitor && tiedHair.has(p.id)?0:facialHair[profile]);
+    gl.uniform3fv(actor.at('team'),hex((visitor && p.color || fx.colors[i]).slice(1)));
+    gl.uniform3fv(actor.at('skin'),skin[profile]);
   }
   // The moving sun-depth pass uses the already solved pose from this frame,
   // including the local body when looking down the sights in first person.
@@ -1377,10 +1473,15 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
     // eye is still outside. Keep a full body height plus the boot reach.
     const margin=Math.max(21,11*Math.max(Math.abs(sx),Math.abs(sz))+5);
     for(const [i,p] of players.entries()) {
-      if(!p || p.away || p.respawn)continue;
+      if(!p || (p.npc && !fx.roam) || p.away || p.respawn)continue;
       const u=p.x-sx*p.y-origin[0],v=p.z-sz*p.y-origin[1];
       if((Math.max(Math.abs(u),Math.abs(v))-margin)*origin[2]>.5)continue;
       const rig=poses[i]=ArenaPose.character(p,fx,i);
+      const student=visitorBody(p,fx);
+      if(student) {
+        parts(student,rig.body.concat(rig.hands),-1,-1,pass);
+        continue;
+      }
       parts(body,rig.body,-1,-1,pass);
       if (rig.gun.length) parts(gear[p.weapon],rig.gun,-1,-1,pass);
       parts(rig.gun.length?gloves:freeHands,rig.hands,-1,-1,pass);
@@ -1391,7 +1492,12 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
     const rig=poses[i] || ArenaPose.character(p,fx,i);
     // A distant player can be inside the lens but outside the shadow map.
     if (fx.poses===poses) poses[i]=rig;
-    color(fx,i,p.protection);
+    color(fx,i,p,p.protection);
+    const student=visitorBody(p,fx);
+    if(student) {
+      parts(student,rig.body.concat(rig.hands));
+      return null;
+    }
     const {body,gloves,gear}=actors[+!!lod];
     parts(body,rig.body);
     if (rig.gun.length) parts(gear[p.weapon],rig.gun);
@@ -1401,7 +1507,7 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
   function first(p,fx,aspect) {
     if (fx.roam) return null;
     const rig=fx.optic?.rig||ArenaPose.first(p,fx,aspect);
-    color(fx,fx.id);
+    color(fx,fx.id,p);
     gl.uniform2fv(actor.at('focal'),rig.focal);
     parts(actors[0].gear[p.weapon],rig.gun,3,p.ads>.28?4:-1);
     parts(sleeves,rig.hands);
@@ -1413,9 +1519,9 @@ function createModels(gl,{program,resource,view,lighting,setLighting},meshes=bui
     const forward=basis.slice(6,9);
     const tips=[];setup(view,false);
     for (const [i,p] of players.entries()) {
-      if (!p || p.away || p.respawn || (i===fx.id && !shoulder)) continue;
+      if (!p || p.away || p.respawn || (p.npc && !fx.roam) || (i===fx.id && !shoulder)) continue;
       const rel=[p.x-eye[0],p.y-eye[1]-4,p.z-eye[2]],depth=dot(rel,forward);
-      if (depth < -9 || Math.abs(dot(rel,basis))*focal[0] > depth+16 ||
+      if (depth < -9 || (p.npc && depth>(fx.low?210:375)) || Math.abs(dot(rel,basis))*focal[0] > depth+16 ||
         Math.abs(dot(rel,basis.slice(3)))*focal[1] > depth+18) continue;
       // Switch by projected size so a magnified target stays detailed.
       const distant=depth>57*focal[1] && i!==fx.id;

@@ -163,8 +163,11 @@ test('Free roam renders a moving unarmed body in the WebGL campus and a clear fi
       let invisible=false,body=0,guns=0,hands=0,x=0,z=0;
       ArenaPose.character=(p,fx,i)=>{
         const rig=solve(p,fx,i);
-        if(!fx.roam || fx.actors.length!==1 || i!==0) throw Error('Expected one explorer');
+        if(!fx.roam || fx.actors.length!==8 || fx.actors[0].npc ||
+          !fx.actors.slice(1).every(a=>a.npc) || !!p.npc!==(i!==0))
+          throw Error('Expected one explorer and seven unarmed locals');
         if (rig.gun.length || rig.tip || fx.optic) guns++;
+        if(i!==0)return rig;
         x=p.x;z=p.z;
         if(invisible) for (const m of [...rig.body,...rig.hands]) m[12]+=2000;
         return rig;

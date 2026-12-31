@@ -12,9 +12,32 @@
 	}
 	handle @authorized {
 		import /etc/campus-arena/identity.caddy
-		reverse_proxy 127.0.0.1:3001 {
-			header_up -X-Arena-Origin
-			header_up -X-Arena-Test
+		@voice {
+			path /ws
+			method GET
+			header Sec-WebSocket-Protocol arena-roam-v1
+		}
+		handle @voice {
+			# Never accept a caller-supplied rate-limit identity. Optional
+			# verified CloudFront address mapping is installed by configure.sh.
+			request_header -X-Arena-Client
+			reverse_proxy 127.0.0.1:3002 {
+				header_up -X-Arena-Origin
+				header_up -X-Arena-Test
+				header_up -Cookie
+				header_up -Authorization
+				header_up -X-Forwarded-For
+				header_up -X-Real-IP
+				header_up -CloudFront-Viewer-Address
+				import /etc/campus-arena/voice-client*.caddy
+			}
+		}
+		handle {
+			reverse_proxy 127.0.0.1:3001 {
+				header_up -X-Arena-Origin
+				header_up -X-Arena-Test
+				header_up -X-Arena-Client
+			}
 		}
 	}
 	handle {

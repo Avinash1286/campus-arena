@@ -10,13 +10,14 @@
     "build": "node tools/python.js build.py",
     "build:arena": "node tools/python.js build.py arena",
     "start": "node tools/serve-arena.js",
+    "start:voice": "node --env-file=.env tools/serve-arena.js --voice",
     "start:passport": "node tools/serve.js",
     "test": "node tools/python.js tools/check_files.py && node --test tests/serve-arena.test.js tests/game-server.test.js tests/arena.test.js tests/vercel-package.test.js tests/raster.test.js && npm run test:duel && node tests/walker.test.js",
     "test:walk": "node tests/walk.test.js",
     "test:game": "node tests/game.test.js local",
     "lan": "node tools/serve-arena.js --lan",
-    "test:duel": "node --test tests/duel.test.js tests/multiplayer.test.js tests/cloud-worker.test.js tests/objectives.test.js tests/physics.test.js tests/transport.test.js tests/input-order.test.js tests/prediction.test.js tests/hitreg.test.js tests/bots.test.js tests/terrain.test.js tests/fire-effects.test.js tests/stream.test.js tests/invites.test.js tests/rounds.test.js tests/jitter.test.js tests/loadout.test.js tests/markers.test.js tests/timing.test.js tests/display.test.js tests/hosted-modes.test.js tests/asymmetric.test.js tests/pose.test.js tests/checkpoint.test.js tests/checkpoint-history.test.js tests/lite-view.test.js tests/starters.test.js tests/spawns.test.js tests/pings.test.js tests/throw-command.test.js tests/supplies.test.js tests/grenades.test.js tests/ordnance.test.js tests/supply-view.test.js tests/court.test.js tests/roam.test.js tests/roam-pose.test.js tests/roam-lite.test.js tests/debris.test.js tests/hunt.test.js tests/hunt-bots.test.js tests/locomotion.test.js tests/pose-gait.test.js tests/presentation-motion.test.js tests/respawn-cover.test.js tests/lite-mobile.test.js tests/mobile-resolution.test.js",
-    "test:arena:browser": "npm run build:site && node --test --test-concurrency=1 tests/arena-browser.test.js tests/touch.test.js tests/multitouch-browser.test.js tests/audio.test.js tests/keyboard.test.js tests/loadout-browser.test.js tests/tactics-browser.test.js tests/daylight-browser.test.js tests/hunt-browser.test.js tests/dropdowns-browser.test.js",
+    "test:duel": "node --test tests/duel.test.js tests/multiplayer.test.js tests/cloud-worker.test.js tests/objectives.test.js tests/physics.test.js tests/transport.test.js tests/input-order.test.js tests/prediction.test.js tests/hitreg.test.js tests/bots.test.js tests/terrain.test.js tests/fire-effects.test.js tests/stream.test.js tests/invites.test.js tests/rounds.test.js tests/jitter.test.js tests/loadout.test.js tests/markers.test.js tests/timing.test.js tests/display.test.js tests/hosted-modes.test.js tests/asymmetric.test.js tests/pose.test.js tests/checkpoint.test.js tests/checkpoint-history.test.js tests/lite-view.test.js tests/starters.test.js tests/spawns.test.js tests/pings.test.js tests/throw-command.test.js tests/supplies.test.js tests/grenades.test.js tests/ordnance.test.js tests/supply-view.test.js tests/court.test.js tests/roam.test.js tests/roam-pose.test.js tests/roam-lite.test.js tests/debris.test.js tests/hunt.test.js tests/hunt-bots.test.js tests/locomotion.test.js tests/pose-gait.test.js tests/presentation-motion.test.js tests/respawn-cover.test.js tests/lite-mobile.test.js tests/mobile-resolution.test.js tests/locals.test.js tests/npc-markers.test.js tests/voice.test.js tests/smalltalk.test.js tests/converse.test.js",
+    "test:arena:browser": "npm run build:site && node --test --test-concurrency=1 tests/arena-browser.test.js tests/touch.test.js tests/multitouch-browser.test.js tests/audio.test.js tests/keyboard.test.js tests/loadout-browser.test.js tests/tactics-browser.test.js tests/daylight-browser.test.js tests/hunt-browser.test.js tests/dropdowns-browser.test.js tests/locals-browser.test.js",
     "test:arena:webgl": "node --test --test-concurrency=1 tests/webgl.test.js tests/optics-webgl.test.js",
     "art:loadout": "blender --background --factory-startup --python-exit-code 1 --python tools/render-loadout.py",
     "art:arena": "node tools/render-gear.js",
@@ -24,9 +25,12 @@
     "bench:mobile": "node tools/bench-mobile.js",
     "build:site": "node tools/build-site.js",
     "build:vercel": "node tools/build-vercel.js",
-    "art:roam": "node tools/render-gear.js --roam"
+    "art:roam": "node tools/render-gear.js --roam",
+    "build:voice": "esbuild server/voice.js --bundle --platform=node --target=node22 --format=cjs --outfile=build/release/roam.cjs --external:bufferutil --external:utf-8-validate",
+    "art:locals": "node tools/render-gear.js --locals"
   },
   "dependencies": {
+    "@aws-sdk/client-polly": "^3.1200.0",
     "ws": "^8.23.4"
   },
   "devDependencies": {

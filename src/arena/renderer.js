@@ -603,6 +603,9 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
   const bouncedPasses=[],pulsePasses=[],pulseData=new Float32Array(8);
   let illuminated=false;
   function transientLights(cam,players,fx,poses) {
+    // Roaming visitors never emit a weapon flash. Keep the reset path for
+    // a renderer that has just returned from a combat view.
+    if(fx.roam && !illuminated)return;
     // Pick the two strongest sources from this point of view. Costs nothing
     // in uniform uploads when there is no explosion or remote muzzle flash.
     let primary=0,secondary=0;
@@ -624,7 +627,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     }
     for (let i=0;i<players.length;i++) {
       const p=players[i],dt=fx.now-(fx.flashes[i]??-1000);
-      if(i===fx.id || !p || p.away || p.respawn || p.equip || dt>=90)continue;
+      if(i===fx.id || !p || p.npc || p.away || p.respawn || p.equip || dt>=90)continue;
       const k=ArenaFire.flash(p.weapon,dt,fx.dt);
       if(!k)continue;
       const energy=28*k*ArenaFire.profiles[p.weapon].light;
@@ -953,7 +956,7 @@ async function createRenderer(canvas,quality='auto',roaming=false) {
     gl.uniform1f(sky.at('skySeconds'),reducedMotion.matches?0:fx.elapsed*.001);
     gl.useProgram(scene.p);
     let n=0;
-    for (const p of players) if (p && !p.away && !p.respawn && n<8) {
+    for (const p of players) if (p && (!p.npc || fx.roam) && !p.away && !p.respawn && n<8) {
       floorShadows.set([p.x,p.y-10+3.25*p.crouch,p.z,10.5-3.25*p.crouch],n++*4);
     }
     gl.uniform3f(scene.at('nearSun'),origin[0],origin[1],origin[2]);

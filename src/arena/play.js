@@ -18,6 +18,7 @@ function createPlay(send,leave,sound,stats) {
   const markers=createArenaMarkers($('markers'));
   let rendererType='3d',currentMode=ArenaRules.find('solo'),colors=ARENA_COLORS;
   let world,walker,renderer,active=false,model,latest,id,round,auth,session=0,roaming=false;
+  let residents,chat;
   const handheld=matchMedia('(pointer:coarse)').matches;
   let yaw=0,pitch=0,slot=0,menu=false,third=false,touch=handheld;
   let aimLock=false,duckLock=false,sensitivity=1,lookKick=0,swayX=0,swayY=0;
@@ -154,6 +155,7 @@ function createPlay(send,leave,sound,stats) {
     $('scores').setAttribute('aria-expanded',String(show));
   }
   function clear() {
+    chat?.reset();
     closePicker();
     keys.clear();touchButtons.clear();moveX=moveZ=0;drag=stick=firePointer=null;
     tap=trigger=scope=reload=jump=false;duckLock=aimLock=false;
@@ -176,7 +178,11 @@ function createPlay(send,leave,sound,stats) {
     if (value) {
       $('resume').hidden=paused;
       $(paused?'camera':'resume').focus({preventScroll:true});
-    } else if (active) game.focus({preventScroll:true});
+    } else if (active) {
+      game.focus({preventScroll:true});
+      // Tab or Enter may arrive before the first frame after resuming.
+      if (chat && !game.inert && !document.hidden) chat.update(residents.nearest(model.mine));
+    }
   }
   function toggleMenu(value) {
     if (!active || latest.phase==='paused') return;
@@ -271,6 +277,7 @@ function createPlay(send,leave,sound,stats) {
   });
   addEventListener('keydown',e=>{
     if (!active || game.inert || guide.open || e.metaKey || e.altKey) return;
+    if (!menu && chat?.key(e)) return;
     if (e.code==='Escape' && !document.pointerLockElement && !e.repeat) {
       e.preventDefault();toggleMenu(!menu);return;
     }
@@ -343,7 +350,7 @@ function createPlay(send,leave,sound,stats) {
   }
   game.addEventListener('contextmenu',e=>e.preventDefault());
   game.addEventListener('pointerdown',e=>{
-    if (menu || !active || e.target.closest('#table') || game.classList.contains('picking')) return;
+    if (menu || !active || e.target.closest('#table') || (chat && e.target.closest('#localChat')) || game.classList.contains('picking')) return;
     const finger=e.pointerType!=='mouse';
     touch=finger;
     if (!touch && e.button===1) {e.preventDefault();action('pingMark');return;}
@@ -725,7 +732,10 @@ function createPlay(send,leave,sound,stats) {
   }
 
   function roam() {
-    id=0;colors=ARENA_COLORS;
+    id=0;
+    residents=ArenaLocals.create(world,walker);
+    colors=[ARENA_COLORS[0],...residents.actors.map(p=>p.color)];
+    chat=createConversation(sound,()=>keys.clear());
     model=ArenaRoam.create(world,walker);
     auth=model.mine;latest={phase:'play',match:{}};
     yaw=auth.yaw;pitch=auth.pitch;third=true;
@@ -838,10 +848,10 @@ function createPlay(send,leave,sound,stats) {
       const x=p.x-me.x,z=p.z-me.z,d=Math.hypot(x,z);
       const friend=me.team!==-1 && p.team===me.team;
       const ping=now-(detection[i] ?? -3000)<1400;
-      if (!friend && !ping && d>48) continue;
+      if (p.npc ? d>120 : (!friend && !ping && d>48)) continue;
       const k=Math.min(1,112/Math.max(d,1));
       g.beginPath();g.arc(x*k,z*k,ping?8:5,0,Math.PI*2);
-      g.fillStyle=latest.match.teamScores?colors[i]:'#ff8354';g.fill();g.lineWidth=2;g.strokeStyle='#151719';g.stroke();
+      g.fillStyle=p.npc || latest.match.teamScores?colors[i]:'#ff8354';g.fill();g.lineWidth=2;g.strokeStyle='#151719';g.stroke();
     }
     g.restore();
     g.beginPath();g.moveTo(0,-14);g.lineTo(10,11);g.lineTo(0,7);g.lineTo(-10,11);g.closePath();
@@ -993,6 +1003,11 @@ function createPlay(send,leave,sound,stats) {
     }
     const alpha=acc/stepMs;
     const {me,players}=model.sample(now,dt,alpha,yaw,clamp(pitch+lookKick*recovery**alpha,-1.31,1.31));
+    if (roaming) {
+      const near=residents.update(me,dt,chat.speaker);
+      chat.update(menu || game.inert || document.hidden ? null : near,now);
+      players.push(...residents.actors);
+    }
     sound.listen(me);
     footsteps(players,dt);
     const step=steps[id];
@@ -1037,6 +1052,7 @@ function createPlay(send,leave,sound,stats) {
     if(fx.optic)zoom=fx.zoom=1+fx.optic.amount*(magnification-1);
     if (!roaming) projectiles(fx,now);
     renderer.draw(me,players,fx);
+    if (roaming) markers.locals(me,players,fx,walker,world,rendererType);
     const objective=!roaming && markers.draw(me,players,fx,latest.match,latest.peers,rendererType,walker,world);
     if (objective && !latest.match.hunt) put('objective',objective);
     hud(now,me,players,fx.optic);
@@ -1047,6 +1063,7 @@ function createPlay(send,leave,sound,stats) {
   function hide() {
     if (!active) return;
     active=false;clear();unlock();cancelAnimationFrame(anim);
+    chat?.dispose();chat=residents=null;
     sound.setWorld(null,null);
     document.body.classList.remove('playing');
     game.hidden=true;delete game.dataset.phase;game.classList.remove('scoping');

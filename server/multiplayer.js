@@ -35,6 +35,7 @@ function attachMultiplayer(server, world, {maxRooms = 128, origin = '', lan = fa
     return {rooms: rooms.size, maxRooms, seats, connected, draining};
   };
   server.on('upgrade', (req, socket, head) => {
+    if (req.headers['sec-websocket-protocol']==='arena-roam-v1' && server.voiceEnabled) return;
     let allowed = false;
     try {
       const from = new URL(req.headers.origin);

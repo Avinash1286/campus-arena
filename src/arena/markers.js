@@ -148,17 +148,24 @@ function createArenaMarkers(canvas) {
   // Read actual control bounds only on resize. This includes the phone's
   // safe-area insets without duplicating the landscape CSS in the renderer.
   let layout;
-  function measure(W,H,teams) {
-    const boxes=[{x:0,y:0,w:14,h:14}];
+  const chat=canvas.ownerDocument?.getElementById('localChat');
+  // Replies and text entry can grow the chat upward without a viewport
+  // resize. Re-measure on that change instead of reading layout each frame.
+  if(chat && typeof ResizeObserver!=='undefined')
+    new ResizeObserver(()=>{layout=undefined;}).observe(chat);
+  function measure(W,H,teams,roaming) {
+    const boxes=roaming?[]:[{x:0,y:0,w:14,h:14}];
     const find=id=>canvas.ownerDocument?.getElementById(id);
     const bounds=id=>find(id)?.getBoundingClientRect();
     const short=H<=520;
     let left=20-W/2;
     const right=(bounds('menu')?.right??W-20)-W/2;
-    const top=(bounds('objective')?.top??(short?56:88))+(short?22:26)-H/2;
-    const bottom=Math.min(bounds('ammo')?.top??H,H-(short?68:92))-H/2-2;
+    // The ammo and objective panels have zero-sized bounds in Free roam.
+    const top=roaming?16-H/2:(bounds('objective')?.top??(short?56:88))+(short?22:26)-H/2;
+    const bottom=roaming?H/2-16:Math.min(bounds('ammo')?.top??H,H-(short?68:92))-H/2-2;
     for(const id of ['radar','net','feed','compass','pad','fire','jump','aim','duck','toss','nextGun','hint',
-      'duelScore','banner','menu','view']) {
+      'duelScore','banner','menu','view','localChat']) {
+      if(id==='localChat' && (!roaming || chat?.hidden))continue;
       const el=find(id);
       const rect=el?.getBoundingClientRect();
       if(!rect?.width || !rect.height)continue;
@@ -166,14 +173,14 @@ function createArenaMarkers(canvas) {
       const w=rect.width/2,h=rect.height/2;
       boxes.push({x:rect.left+w-W/2,y:rect.top+h-H/2,w,h,el:id==='feed'||id==='hint'||id==='banner'?el:null});
     }
-    return {W,H,boxes,left,right,top,bottom,teams};
+    return {W,H,boxes,left,right,top,bottom,teams,roaming,chatHidden:chat?.hidden};
   }
   // Cache text metrics by seat. A repeated nickname gets a seat suffix
   // that survives truncation, including on phone screens.
   const names=[];
   function nameplate(i,peers,compact) {
     const name=peers[i]?.name || 'Player '+(i+1);
-    const duplicate=peers.some((peer,j)=>j!==i && peer?.name===name);
+    const duplicate=peers.some((peer,j)=>j!==i && peer?.name===name && (!peers[i]?.npc || peer.npc));
     const cached=names[i];
     if(cached && cached.name===name && cached.compact===compact && cached.duplicate===duplicate)return cached;
     const suffix=duplicate?' #'+(i+1):'';
@@ -195,9 +202,16 @@ function createArenaMarkers(canvas) {
     const d=Math.hypot(dx,dy,dz);
     return d>.5 && ArenaMotion.trace(walker,world,from,[dx/d,dy/d,dz/d],d)>=d;
   }
+  // Campus locals have their own names and clothing colours. Reuse the
+  // projection and cover tests without adding peers to a network match.
+  const roam={mode:'roam'};
+  const accents=['#6cded0','#f4b77c','#a7bbff','#eda3d3','#bde38b','#f5db83','#80ceff'];
+  function locals(me,players,fx,walker,world,quality='3d') {
+    draw(me,players,fx,roam,players,quality,walker,world);
+  }
   let visible=false;
   function draw(me,players,fx,match,peers,quality,walker,world) {
-    const teams=!!match.teamScores;
+    const teams=!!match.teamScores,roaming=match===roam;
     const canSee=walker && world && !me.respawn && !me.away && me.hp!==0;
     if(!teams && !canSee) {
       if(visible) {
@@ -236,7 +250,9 @@ function createArenaMarkers(canvas) {
     }
     const c=Math.cos(view.yaw),s=Math.sin(view.yaw),u=Math.sin(view.pitch),v=Math.cos(view.pitch);
     const compact=H<=520 || W<=740;
-    if(layout?.W!==W || layout.H!==H || layout.teams!==teams)layout=measure(W,H,teams);
+    if(layout?.W!==W || layout.H!==H || layout.teams!==teams || layout.roaming!==roaming ||
+        (roaming && layout.chatHidden!==chat?.hidden))
+      layout=measure(W,H,teams,roaming);
     const boxes=layout.boxes.filter(b=>!b.el || b.el.firstChild);
     const badgeBoxes=[];
     function project(x,y,z,clamp=false,ringZoom=0) {
@@ -246,9 +262,9 @@ function createArenaMarkers(canvas) {
       const a=(dx*c+dz*s)*focal/Math.max(.5,d);
       const b=(along*u-dy*v)*focal/Math.max(.5,d);
       if(ringZoom)return {x:a*ringZoom,y:b*ringZoom};
-      const horizontal=W/2-42,vertical=H/2-(compact?81:112);
+      const horizontal=W/2-42,vertical=H/2-(roaming?36:compact?81:112);
       if (d<=.5)return {x:(a>=0?1:-1)*horizontal,y:0,edge:true};
-      let px=a*fx.zoom,py=b*fx.zoom,through=false;
+      let px=a*(fx.zoom??1),py=b*(fx.zoom??1),through=false;
       if(optic) {
         // Both views share the shot axis. The bore moves independently.
         // Invert the WebGL coating's small radial distortion near its edge.
@@ -374,56 +390,71 @@ function createArenaMarkers(canvas) {
     const tags=[];
     for(const [i,p] of players.entries()) {
       if(i===fx.id || !p || p.away || p.respawn || p.hp===0 || peers[i]?.connected===false)continue;
+      if(roaming && (!p.npc || !p.name))continue;
       const ally=teams && p.team===me.team;
-      const screen=project(p.x,p.y+2.33,p.z);
+      // Fade by walking distance so switching cameras doesn't change who
+      // can be identified. Only label locals within about twenty metres.
+      const d=roaming?Math.hypot(p.x-me.x,p.y-me.y,p.z-me.z):Math.hypot(p.x-view.x,p.y-view.y,p.z-view.z);
+      if(roaming && d>=125)continue;
+      const screen=project(p.x,p.y+(roaming?1.55:2.33),p.z);
       if(!screen || screen.edge)continue;
-      const d=Math.hypot(p.x-view.x,p.y-view.y,p.z-view.z);
-      const range=screen.through?340:220;
+      const range=roaming?125:screen.through?340:220;
       // The shoulder camera and the player's eyes must both clear cover.
       // A teammate behind a wall keeps only the familiar navigation arrow.
       const head=project(p.x,p.y,p.z);
       const show=canSee && d<range && head && head.through===screen.through &&
-        sight(walker,world,view,p) && (!view.distance || sight(walker,world,me,p));
+        sight(walker,world,view,p) && (!(view.distance || fx.third) || sight(walker,world,me,p));
       if(!ally && !show)continue;
-      tags.push({i,screen,show,ally,d,range,tone:fx.colors?.[i]||color(p.team)});
+      const tone=roaming?p.color||accents[(i-1)%accents.length]:fx.colors?.[i]||color(p.team);
+      tags.push({i,screen,show,ally,d,range,tone,talking:roaming && p.talking});
     }
     if(!tags.length)return status;
-    // A nearer target owns the anchor if two heads overlap in projection.
-    tags.sort((a,b)=>a.d-b.d);
+    // Give the speaker first choice, then resolve overlaps front to back.
+    tags.sort((a,b)=>Number(!!b.talking)-Number(!!a.talking) || a.d-b.d);
     g.save();
     g.font='bold '+(compact?11:13)+'px sans-serif';
     g.textAlign='center';g.textBaseline='middle';
     const h=compact?9:10;
-    for(const {i,screen,show,ally,d,range,tone} of tags) {
-      const x=screen.x,y=Math.abs(x)<22 && Math.abs(screen.y)<16?-16:screen.y;
-      if(!fits(screen.through,x,y-3.5,7,4) || !free(boxes,x,y-3.5,7,4,1))continue;
-      visible=true;
+    for(const {i,screen,show,ally,d,range,tone,talking} of tags) {
+      const x=screen.x,y=!roaming && Math.abs(x)<22 && Math.abs(screen.y)<16?-16:screen.y;
       const alpha=Math.min(1,(range-d)/(range*.2));
-      g.globalAlpha=ally?1:alpha;
-      boxes.push({x,y:y-3.5,w:7,h:4});
-      g.fillStyle=tone;g.strokeStyle='#07151d';g.lineWidth=2;
-      g.beginPath();g.moveTo(x-6,y-7);g.lineTo(x+6,y-7);g.lineTo(x,y);g.closePath();g.stroke();g.fill();
+      if(!roaming) {
+        if(!fits(screen.through,x,y-3.5,7,4) || !free(boxes,x,y-3.5,7,4,1))continue;
+        visible=true;
+        g.globalAlpha=ally?1:alpha;
+        boxes.push({x,y:y-3.5,w:7,h:4});
+        g.fillStyle=tone;g.strokeStyle='#07151d';g.lineWidth=2;
+        g.beginPath();g.moveTo(x-6,y-7);g.lineTo(x+6,y-7);g.lineTo(x,y);g.closePath();g.stroke();g.fill();
+      }
       if(!show)continue;
-      const {text,w}=nameplate(i,peers,compact);
+      const plate=nameplate(i,peers,compact),w=plate.w+(talking?7:roaming?3:0);
       const cx=Math.min(layout.right-w,Math.max(layout.left+w,x));
       // Lift the plate just enough to keep the reticle clear at long range.
-      let cy=y-10-h;
-      if(cy<h && Math.abs(cx)<w+16)cy=Math.min(cy,-h-16);
+      let cy=y-(roaming?5:10)-h;
+      if(!roaming && cy<h && Math.abs(cx)<w+16)cy=Math.min(cy,-h-16);
       if(cy-h<layout.top || cy+h>layout.bottom || Math.abs(cx-x)>w-6 ||
          !fits(screen.through,cx,cy,w,h) || !free(boxes,cx,cy,w,h))continue;
       boxes.push({x:cx,y:cy,w,h});
+      visible=true;
       g.globalAlpha=alpha;
       g.fillStyle='#05151eee';
       g.beginPath();
-      if(g.roundRect)g.roundRect(cx-w,cy-h,w*2,h*2,5);
+      if(g.roundRect)g.roundRect(cx-w,cy-h,w*2,h*2,roaming?h:5);
       else g.rect(cx-w,cy-h,w*2,h*2);
       g.fill();
       g.fillStyle=tone;
-      g.fillRect(cx-w+3,cy-h+4,2,h*2-8);
-      g.fillStyle='#fff';g.fillText(text,cx+1.5,cy+.5);
+      if(talking) {
+        // Sound bars distinguish the speaker without relying on colour.
+        g.fillRect(cx-w+7,cy-3,2,6);
+        g.fillRect(cx-w+11,cy-5,2,10);
+        g.fillRect(cx-w+15,cy-2,2,4);
+      } else if(roaming) {
+        g.beginPath();g.arc(cx-w+7,cy,2.5,0,TAU);g.fill();
+      } else g.fillRect(cx-w+3,cy-h+4,2,h*2-8);
+      g.fillStyle='#fff';g.fillText(plate.text,cx+(talking?7:roaming?3:1.5),cy+.5);
     }
     g.restore();
     return status;
   }
-  return {draw,radar,bearing};
+  return {draw,radar,bearing,locals};
 }

@@ -182,7 +182,7 @@ function createMapView(canvas, world, walker, roam=false) {
     g.restore();
   }
 
-  let playersAtlas,gear,unarmed,atlasReady;
+  let playersAtlas,gear,unarmed,visitors,atlasReady;
   function sheet(src) {
     const image=new Image();
     image.src=src;
@@ -208,20 +208,35 @@ function createMapView(canvas, world, walker, roam=false) {
   // so character animations cost a single draw per visible player, even on
   // devices with no GPU context.
   const cache=new Map();
-  function tile(col,row,tone) {
-    const key=(atlas===unarmed?'r':'')+col+':'+row+tone;
+  function tile(col,row,tone,visitor) {
+    let source=atlas;
+    if(visitor) {
+      // Only load the smaller civilian sheet when a visitor is first in
+      // range. Keep an unarmed silhouette through a slow or failed decode.
+      visitors ||= sheet('locals.webp');
+      if(visitors.complete && visitors.naturalWidth===960 && visitors.naturalHeight===3072) {
+        source=visitors;
+        row=(ArenaPeople.tiedHair.has(visitor.id)?8:0)+(visitor.talking?7:row%7);
+      }
+    }
+    const key=(source===visitors?'v':atlas===unarmed?'r':'')+col+':'+row+tone;
     if(cache.has(key))return cache.get(key);
     // WASM copies the tinted bytes into its own cache. Reuse the same
     // readback canvas there, replacing transparent pixels as well.
-    const tile=scratch || document.createElement('canvas'),size=192;
-    if(!scratch)tile.width=tile.height=size;
+    const tile=scratch || document.createElement('canvas');
+    if(!scratch)tile.width=tile.height=192;
     const ctx=tile.getContext('2d',{willReadFrequently:true});
     if(software && !scratch) {
       scratch=tile;
       ctx.globalCompositeOperation='copy';
     }
-    ctx.drawImage(atlas,col*size,row*size,size,size,0,0,size,size);
-    const pixels=ctx.getImageData(0,0,size,size);
+    if(source===visitors && col>4) {
+      // Use the mirrored side of the same stride on the opposite heading.
+      ctx.setTransform(-1,0,0,1,192,0);
+      ctx.drawImage(source,(8-col)*192,row*192,192,192,0,0,192,192);
+      ctx.resetTransform();
+    } else ctx.drawImage(source,col*192,row*192,192,192,0,0,192,192);
+    const pixels=ctx.getImageData(0,0,192,192);
     const paint=ModelSpace.hex(tone.slice(1)),a=pixels.data;
     for(let j=0;j<a.length;j+=4) {
       if(!a[j+3]) continue;
@@ -241,7 +256,7 @@ function createMapView(canvas, world, walker, roam=false) {
     return sprite;
   }
   function rowOf(p,step) {
-    const free=atlas===unarmed,duck=p.crouch>.48,moving=step?.weight>.21;
+    const free=atlas===unarmed,duck=p.crouch>.48,moving=step?.weight>(p.npc ? .085 : .21);
     if(p.slide)return 9;
     if(duck && (!free || !moving))return 7;
     if(!p.grounded)return 8;
@@ -259,17 +274,17 @@ function createMapView(canvas, world, walker, roam=false) {
   function person(p,fx,i) {
     const floor=p.y-10+3.25*p.crouch;
     const [x,y,d]=project(p.x,floor+5.6,p.z);
-    if(d<=.45 || !atlasReady) return;
+    if(d<=.45 || !atlasReady || (p.npc && (atlas!==unarmed || d>(fx.low?210:375))))return;
     // Skip atlas readback and tinting when the entire sprite is outside.
     // Shadows and muzzle flashes have their own visibility checks.
-    if(software && i!==fx.id &&
+    if((software || p.npc) && i!==fx.id &&
         (Math.abs(x)>W*.5*d+6.68*f || Math.abs(y)>H*.5*d+6.68*f))return;
     const dx=p.x-eye.x,dz=p.z-eye.z;
     const angle=p.yaw-Math.atan2(dx,-dz);
     const direction=i===fx.id?0:(Math.round(angle*4/Math.PI)+16)%8;
     const step=fx.steps[i];
     const row=rowOf(p,step);
-    const swatch=tile(direction,row,fx.colors[i]);
+    const swatch=tile(direction,row,p.npc && p.color || fx.colors[i],p.npc && p);
     let cx=x/d,cy=y/d,sx=f/d,sy=sx;
     if(i===fx.id) {
       // At steep angles the shoulder camera can be close to the torso.
@@ -284,8 +299,15 @@ function createMapView(canvas, world, walker, roam=false) {
       cx=x/far;
       cy=fd>=hd ? fy/fd-5.6*sy : hy/hd+(body-5.6)*sy;
     }
+    // A subtle breathing and speaking motion keeps a stopped visitor
+    // alive without allocating extra cached animation frames.
+    let landing=step?.land||0;
+    if(p.npc && !fx.low) {
+      const phase=(fx.elapsed||0)*.0044+i*2.4;
+      const talking=step?.speaking??Number(!!p.talking);
+      landing+=.033*Math.sin(phase*.57)+.103*talking*Math.sin(phase*1.94);
+    }
     if(software) {
-      const landing=step?.land||0;
       software.figure(swatch,W/2+cx-6.68*sx,H/2+cy-(6.68-landing)*sy,
         sx*13.36,sy*(13.36-landing),d,p.protection);
       return;
@@ -299,7 +321,7 @@ function createMapView(canvas, world, walker, roam=false) {
       g.beginPath();g.ellipse(0,0,3.6,6.4,0,0,Math.PI*2);
       g.fillStyle='#46edff24';g.fill();g.strokeStyle='#aeffff';g.lineWidth=.137;g.stroke();
     }
-    g.drawImage(swatch,-6.68,-6.68+(step?.land||0),13.36,13.36-(step?.land||0));
+    g.drawImage(swatch,-6.68,-6.68+landing,13.36,13.36-landing);
     g.restore();
     spark(p,fx,i);
   }
@@ -472,14 +494,16 @@ function createMapView(canvas, world, walker, roam=false) {
     if(software) {
       software.begin(me,W,H,f,S,C,U,V,!!(fx.mobile && fx.low && pixelBudget<=normalFloor));
       if(atlasReady)for(const [i,p] of players.entries()) {
-        if(!p || p.respawn || p.away || (p.x-eye.x)**2+(p.z-eye.z)**2>165*165)continue;
+        if(!p || p.respawn || p.away || (p.npc && atlas!==unarmed) ||
+           (p.x-eye.x)**2+(p.z-eye.z)**2>165*165)continue;
         const direction=(Math.round((p.yaw-(light?.angle??2.04))*4/Math.PI)+16)%8;
-        const profile=tile(direction,rowOf(p,fx.steps[i]),fx.colors[i]);
+        const profile=tile(direction,rowOf(p,fx.steps[i]),p.npc && p.color || fx.colors[i],p.npc && p);
         const ground=walker.floor([p.x,p.z]);
         software.shadow(profile,p.x,ground,p.z,Math.min(0,ground-(p.y-10+3.25*p.crouch))*14.37);
       }
       if(software.panel)meshes(fx);
-      const active=(p,i)=>p && !p.respawn && !p.away && (i!==fx.id || (fx.third && me.distance>=6));
+      const active=(p,i)=>p && !p.respawn && !p.away && (!p.npc || atlas===unarmed) &&
+        (i!==fx.id || (fx.third && me.distance>=6));
       for(const [i,p] of players.entries())if(active(p,i))person(p,fx,i);
       software.show(g);
       // A cached older WASM module can still use the canvas painter.

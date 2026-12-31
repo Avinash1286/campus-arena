@@ -318,7 +318,25 @@ function createArenaSound() {
     if (!muted) play('click',.25);
   }
   document.addEventListener('visibilitychange',()=>{if (context) sync();});
-  return {unlock,play,drawWeapon,toggle,setVolume,get volume(){return volume;},magazineChange,cancelMagazine,get muted(){return muted;},
+  async function speak(bytes,signal) {
+    if (!context || muted || paused() || document.hidden || signal.aborted) return;
+    const clip=await context.decodeAudioData(bytes);
+    if (signal.aborted || muted || paused() || document.hidden) return;
+    const source=context.createBufferSource();
+    source.buffer=clip;
+    source.connect(master);
+    await new Promise(resolve=>{
+      const stop=()=>source.stop();
+      signal.addEventListener('abort',stop,{once:true});
+      source.onended=()=>{
+        signal.removeEventListener('abort',stop);
+        source.disconnect();
+        resolve();
+      };
+      source.start();
+    });
+  }
+  return {unlock,speak,play,drawWeapon,toggle,setVolume,get volume(){return volume;},magazineChange,cancelMagazine,get muted(){return muted;},
     setWorld(map,w){clear(!map);world=map;walker=w;listener=null;startAir();},
     listen,
     shot(slot,pos,source=pos ? -1 : 8) {

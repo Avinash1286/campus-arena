@@ -13,6 +13,7 @@ CHECKED = {'src/game/preview.jpg', 'assets/arena/players.webp', 'assets/arena/ro
     'brick.jpg', 'concrete.jpg', 'grass.jpg', 'plaster.jpg', 'prints.jpg', 'relief_tint.png', 'slate.jpg', 'stone.jpg', 'tarmac.jpg')}
 # Original illustrated menu artwork, reviewed separately from the game meshes.
 CHECKED.add('assets/arena/battle.webp')
+CHECKED.add('assets/arena/locals.webp')
 LIMIT = 1_500_000
 PERSONAL = re.compile(rb'[A-Za-z]:[\\/]+Users[\\/]+\w|/home/\w+/|/Users/\w+/|gh[pousr]_\w{30}|-----BEGIN [A-Z ]*PRIVATE KEY')
 

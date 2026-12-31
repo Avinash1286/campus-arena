@@ -22,7 +22,21 @@ Choose **Morning**, **Midday**, **Overcast**, **Golden hour** or **Night** besid
 
 ### Free roam and fullscreen
 
-Select **Free roam** beside **Practice** to start just inside the main gate. You can explore alone with an unarmed third-person character. There are no opponents, pickups or time limit. Move with **WASD**, hold **Shift** to sprint, press **Space** to jump and use **C** to crouch or slide. Click to look around with the mouse. On a phone, use the left pad and drag on the right.
+Select **Free roam** beside **Practice** to start just inside the main gate. You can explore as an unarmed third-person character and talk with seven locals. There are no opponents, pickups or time limit. Move with **WASD**, hold **Shift** to sprint, press **Space** to jump and use **C** to crouch or slide. Click to look around with the mouse. On a phone, use the left pad and drag on the right.
+
+Approach a colored dot on the radar. Each person greets you the first time you stop nearby. Press **Tab** or tap **Talk**, allow microphone access and ask one question in English. Press again to cancel. Press **Enter** or tap **Type** to write instead. You can interrupt a spoken answer. Walking away or opening the menu ends the turn.
+
+| Local | Look near | Try asking |
+|---|---|---|
+| Tara | Main gate | Where can I meet the electronics expert? |
+| Krishna | White door of the Automation and Incubation Center | How would I wire a light sensor? |
+| Rohan | Basketball court | What would Virat Kohli do with a basketball? |
+| Maya | Canteen | What tea goes with a rainy day? |
+| Nisha | Library | How do you cope with exams? |
+| Bikash | Bike parking | Where did you last see your bicycle? |
+| Gopal | A Block workshop | Can you fix an alarm clock that hates mornings? |
+
+For local interactive replies, put `CEREBRAS_API_KEY` in the ignored root `.env`, configure the AWS credential chain for Polly in Mumbai and run `npm run start:voice` after the arena build. The ordinary local server supports walking and recorded greetings. Use the dedicated voice service for [hosted conversations](deploy/aws/README.md). The browser may use its own speech recognition service. Only final messages and recent dialogue go to Cerebras. Polly speaks the reply. Avoid including private information.
 
 Press **V** or tap **3P** to switch cameras. Free roam always starts in third person and keeps your match camera setting separate. **Esc** or the menu button pauses exploration. Choose **Leave free roam** to return to the same screen, including any pending room invitation.
 
@@ -117,6 +131,7 @@ On Windows use `py -3.11 -m venv .venv` and `.venv\Scripts\python.exe -m pip ins
 - [Local multiplayer stress tests](tools/stress/README.md) measure live rooms against an isolated Worker with local D1 or the Node WebSocket server. The runner starts its own loopback server and accepts no external targets.
 - `npm run art:arena` uses Chromium to bake Lite weapon and character sprites after a model change. Rebuild the arena to serve the new sprites.
 - `npm run art:roam` regenerates the unarmed Free roam character sheet for Lite graphics.
+- `npm run art:locals` regenerates the civilian character sheet. The prerecorded introductions in `assets/arena/greetings.json` use the lines and Amazon Polly voices in `server/characters.js`.
 - `npm run art:loadout` renders the starting-weapon images with Blender from the same weapon meshes.
 - `npm run build:site` packages an existing full build with the Worker and D1 schema. See [publishing](docs/PUBLISHING.md).
 - `npm run start:passport -- 3100` runs the original standalone Passport server.

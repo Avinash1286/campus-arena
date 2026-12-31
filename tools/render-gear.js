@@ -3,13 +3,15 @@
 // Optional art build. Requires Playwright and Chromium. Bake the exact rig
 // into compact transparent sprite sheets so Lite works with WebGL disabled.
 // Regenerate after changing a character, weapon, or pose in models.js.
-// Use --roam for just the unarmed poses. --output DIR stages the sheets.
+// Use --roam for the explorer, --locals for the campus characters.
+// --output DIR stages the sheets.
 const fs=require('node:fs'),path=require('node:path');
 const {chromium}=require('playwright-core');
 const project=path.resolve(__dirname,'..');
-const {values:{roam,output}}=require('node:util').parseArgs({
-  options:{roam:{type:'boolean',default:false},output:{type:'string'}}
+const {values:{roam:explorer,locals,output}}=require('node:util').parseArgs({
+  options:{roam:{type:'boolean',default:false},locals:{type:'boolean',default:false},output:{type:'string'}}
 });
+const roam=locals||explorer;
 const target=output?path.resolve(output):path.join(project,'assets/arena');
 async function render() {
   fs.mkdirSync(target,{recursive:true});
@@ -25,11 +27,12 @@ async function render() {
       await page.addScriptTag({path:path.join(project,file)});
     }
     for(const hand of roam?[false]:[true,false]) {
-      const pixels=await page.evaluate(({hand,roam})=>{
+      const pixels=await page.evaluate(({hand,roam,locals})=>{
         const canvas=document.createElement('canvas');
         const W=canvas.width=hand?936:192,H=canvas.height=hand?416:192;
         const atlas=document.createElement('canvas');
-        const cols=hand?4:8,rows=hand?6:roam?20:16;
+        // Five directions cover both sides of an unarmed visitor by mirroring.
+        const cols=hand?4:locals?5:8,rows=hand?6:locals?16:roam?20:16;
         atlas.width=cols*W;atlas.height=rows*H;
         const ctx=atlas.getContext('2d',{alpha:true});
         const gl=canvas.getContext('webgl2',{alpha:true,antialias:true,premultipliedAlpha:true,preserveDrawingBuffer:true});
@@ -56,6 +59,7 @@ async function render() {
           (hand ? 'vec4(p.xy*focal*.8,p.z-.22,p.z);' : 'vec4(p.xy/6.68,(p.z-20.)/34.,1.);')+'}';
         const lighting=[
           'uniform sampler2D grain;uniform vec3 eye;uniform vec4 flashPoint;const vec3 sun=vec3(-1.12,1.,.57);',
+          'const vec3 directLight=vec3(1.34,1.092,.817)/vec3(.85,.89,.94),skyLight=vec3(.43,.57,.75);',
           'float exposureAt(vec3 p,vec3 n){return .86;}',
           'vec3 hot(vec3 p,vec3 n){return vec3(.0);}',
           'vec3 reflected(vec3 p,vec3 r){return mix(vec3(.054,.068,.076),vec3(.54,.71,.89),smoothstep(-.12,.47,r.y));}',
@@ -63,14 +67,17 @@ async function render() {
           'vec3 film(vec3 c){vec3 x=max(c,vec3(.001));return pow(clamp((x*(2.32*x+.145))/(x*(2.1*x+.98)+.13),0.,1.),vec3(.45455));}',
           'vec3 fog(vec3 c,float d,vec3 p){return c;}'
         ].join('\n');
-        const models=createModels(gl,{program,resource,view,lighting,setLighting(){}});
+        const models=createModels(gl,{program,resource,view,lighting,setLighting(){}},buildArenaMeshes(roam,locals));
         const camera={eye:[0,5.6,20],basis:[1,0,0,0,1,0,0,0,-1],focal:[1,1],flash:[0,0,0,0]};
         if(hand) {
           // Units of 520 px per viewport height. Include overscan below the
           // viewport for the recoil and sprint animations in the canvas view.
           gl.viewport(348-730,312-325,1460,650);
         } else gl.viewport(0,0,W,H);
-        for(let row=0;row<rows;row++) for(let col=0;col<cols;col++) {
+        for(let line=0;line<rows;line++) for(let col=0;col<cols;col++) {
+          // One idle pose, six steps and a conversation gesture per hairstyle.
+          const talking=locals && line%8===7;
+          const row=locals ? (talking?0:line%8) : line;
           gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
           const gun=roam?0:hand?row:row>10?row-10:0;
           const low=!hand && (row===7||row===9||row>=16);
@@ -82,6 +89,10 @@ async function render() {
             colors:[hand?'#bce858':'#ff00fa'],steps:[{total:stride?(row-1)/3:0,weight:+stride}],
             kick:hand&&col===3?.62:0,flashes:hand&&col===3?[1361]:[]};
           if(!hand) {
+            if(locals) {
+              p.npc=true;p.id=line<8?'krishna':'maya';p.talking=talking;
+              fx.elapsed=talking?213:0;
+            }
             // Preserve the same gait from all eight viewing angles. A fixed
             // world velocity would bake a strafe and backpedal in other columns.
             const sprint=roam && row>=10 && row<16,duck=roam && row>=16;
@@ -98,13 +109,13 @@ async function render() {
             const tip=models.person(p,fx,0);
             if(roam && tip)throw Error('Free roam rig still has a weapon');
           }
-          ctx.drawImage(canvas,W*col,H*row);
+          ctx.drawImage(canvas,W*col,H*line);
           const error=gl.getError();
           if(error) throw Error('WebGL '+error);
         }
-        return atlas.toDataURL('image/webp',.932).split(',')[1];
-      },{hand,roam});
-      const name=roam?'roam.webp':hand?'gear.webp':'players.webp';
+        return atlas.toDataURL('image/webp',locals ? .84 : .932).split(',')[1];
+      },{hand,roam,locals});
+      const name=locals?'locals.webp':roam?'roam.webp':hand?'gear.webp':'players.webp';
       const file=path.join(target,name);
       fs.writeFileSync(file,Buffer.from(pixels,'base64'));
       console.log('Rendered',name,fs.statSync(file).size,'bytes');
